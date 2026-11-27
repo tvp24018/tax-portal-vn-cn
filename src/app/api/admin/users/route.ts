@@ -1,29 +1,54 @@
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
-import { getCurrentUser } from '@/lib/auth';
-import { Role, UserStatus } from '@prisma/client';
+import { canManageRole, resolveMaxDevicesByActor } from '@/lib/auth-guards';
+import type { Role, UserStatus } from '@prisma/client';
+import crypto from 'crypto';
 
-export async function GET() {
+function verifySessionToken(token: string | undefined, secret: string) {
+  if (!token || !token.includes('.')) return null;
+  const [encoded, sig] = token.split('.');
+  const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  if (sig !== expectedSig) return null;
   try {
-    const currentUser = await getCurrentUser();
-    if (!currentUser) {
-      return NextResponse.json({ error: 'Chưa đăng nhập.' }, { status: 401 });
-    }
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
 
-    if (currentUser.role !== Role.SUPER_ADMIN && currentUser.role !== Role.ADMIN_L1) {
-      return NextResponse.json({ error: 'Không có quyền truy cập Admin Portal.' }, { status: 403 });
-    }
+function hashPassword(plain: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
 
-    const whereClause =
-      currentUser.role === Role.SUPER_ADMIN
-        ? {}
-        : {
-            OR: [{ id: currentUser.id }, { parentAdminId: currentUser.id }],
-          };
+function mapRoleToSchema(raw?: string): Role {
+  const upper = String(raw || 'USER_L2').toUpperCase();
+  if (upper === 'SUPER_ADMIN') return 'SUPER_ADMIN';
+  if (upper === 'ADMIN' || upper === 'ADMIN_L1') return 'ADMIN_L1';
+  return 'USER_L2';
+}
+
+function mapStatusToSchema(raw?: string): UserStatus {
+  const upper = String(raw || 'ACTIVE').toUpperCase();
+  if (upper === 'SUSPENDED' || upper === 'INACTIVE' || upper === 'REJECTED') {
+    return 'SUSPENDED';
+  }
+  if (upper === 'EXPIRED') return 'EXPIRED';
+  return 'ACTIVE';
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    const secret = process.env.SESSION_SECRET || 'dev-fallback-secret-change-me';
+    const token = req.cookies.get('tax_portal_session')?.value;
+    const actor = verifySessionToken(token, secret);
+
+    if (!actor || (actor.role !== 'SUPER_ADMIN' && actor.role !== 'ADMIN_L1')) {
+      return NextResponse.json({ error: 'Không có quyền truy cập.' }, { status: 401 });
+    }
 
     const users = await prisma.user.findMany({
-      where: whereClause,
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,
@@ -31,135 +56,95 @@ export async function GET() {
         fullName: true,
         role: true,
         status: true,
-        parentAdminId: true,
-        allowedCountries: true,
         validUntil: true,
         maxDevices: true,
         maxSubAccounts: true,
         quotaTotal: true,
         quotaUsed: true,
         createdAt: true,
-        billingLedgers: {
-          orderBy: { createdAt: 'desc' },
-          take: 5,
-        },
       },
     });
 
-    return NextResponse.json({ users });
+    return NextResponse.json({ ok: true, users });
   } catch (err) {
-    console.error('GET /api/admin/users error:', err);
+    console.error('[admin/users][GET] error:', err);
     return NextResponse.json({ error: 'Lỗi tải danh sách người dùng.' }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const currentUser = await getCurrentUser();
-    if (!currentUser) {
-      return NextResponse.json({ error: 'Chưa đăng nhập.' }, { status: 401 });
-    }
+    const secret = process.env.SESSION_SECRET || 'dev-fallback-secret-change-me';
+    const token = req.cookies.get('tax_portal_session')?.value;
+    const actor = verifySessionToken(token, secret);
 
-    if (currentUser.role !== Role.SUPER_ADMIN && currentUser.role !== Role.ADMIN_L1) {
-      return NextResponse.json({ error: 'Không có quyền tạo tài khoản.' }, { status: 403 });
+    if (!actor) {
+      return NextResponse.json({ error: 'Vui lòng đăng nhập quản trị trước.' }, { status: 401 });
     }
 
     const body = await req.json();
     const email = String(body.email || '').trim().toLowerCase();
-    const password = String(body.password || 'User@123456');
-    const fullName = String(body.fullName || '').trim() || null;
+    const rawPassword = String(body.password || '');
+    const targetRole = mapRoleToSchema(body.role);
 
     if (!email) {
-      return NextResponse.json({ error: 'Email là bắt buộc.' }, { status: 400 });
+      return NextResponse.json({ error: 'Thiếu email tài khoản.' }, { status: 400 });
     }
+
+    if (!canManageRole(actor.role, targetRole)) {
+      return NextResponse.json(
+        { error: 'Bạn không có quyền tạo tài khoản ở cấp bậc này.' },
+        { status: 403 }
+      );
+    }
+
+    const enforcedMaxDevices = resolveMaxDevicesByActor(actor.role, body.maxDevices);
+    const normalizedStatus = mapStatusToSchema(body.status);
+
+    const rawDate = body.validUntil || body.expiresAt;
+    const parsedExpiry = rawDate ? new Date(String(rawDate)) : null;
+    const validUntil =
+      parsedExpiry && !Number.isNaN(parsedExpiry.getTime()) ? parsedExpiry : null;
 
     const existing = await prisma.user.findUnique({ where: { email } });
+
     if (existing) {
-      return NextResponse.json({ error: 'Email này đã tồn tại trong hệ thống.' }, { status: 409 });
-    }
-
-    let role: Role = Role.USER_L2;
-    let parentAdminId: string | null = currentUser.id;
-
-    if (currentUser.role === Role.SUPER_ADMIN) {
-      if (body.role === Role.ADMIN_L1 || body.role === Role.USER_L2 || body.role === Role.SUPER_ADMIN) {
-        role = body.role;
-      }
-      parentAdminId = role === Role.USER_L2 ? (body.parentAdminId || currentUser.id) : null;
-    } else {
-      // ADMIN_L1 chỉ được tạo USER_L2 thuộc quyền quản lý của mình
-      role = Role.USER_L2;
-      parentAdminId = currentUser.id;
-
-      const currentSubCount = await prisma.user.count({
-        where: { parentAdminId: currentUser.id },
+      const updated = await prisma.user.update({
+        where: { id: existing.id },
+        data: {
+          fullName:
+            body.fullName || body.name
+              ? String(body.fullName || body.name).trim()
+              : existing.fullName,
+          ...(rawPassword ? { passwordHash: hashPassword(rawPassword) } : {}),
+          role: targetRole,
+          status: normalizedStatus,
+          validUntil,
+          maxDevices: enforcedMaxDevices,
+        },
       });
-      if (currentUser.maxSubAccounts > 0 && currentSubCount >= currentUser.maxSubAccounts) {
-        return NextResponse.json(
-          { error: `Bạn đã đạt giới hạn tài khoản con (${currentUser.maxSubAccounts}).` },
-          { status: 400 }
-        );
-      }
+      return NextResponse.json({ ok: true, id: updated.id, user: updated });
     }
-
-    const allowedCountries: string[] = Array.isArray(body.allowedCountries)
-      ? body.allowedCountries.map((c: string) => String(c).toUpperCase())
-      : ['VN', 'CN'];
-
-    const status: UserStatus =
-      body.status === UserStatus.SUSPENDED || body.status === UserStatus.EXPIRED
-        ? body.status
-        : UserStatus.ACTIVE;
-
-    const quotaTotal = Math.max(0, Number(body.quotaTotal ?? 100) || 0);
-    const maxDevices = Math.max(1, Number(body.maxDevices ?? 1) || 1);
-    const maxSubAccounts =
-      currentUser.role === Role.SUPER_ADMIN && role === Role.ADMIN_L1
-        ? Math.max(0, Number(body.maxSubAccounts ?? 10) || 0)
-        : 0;
-
-    const daysValid = Math.max(1, Number(body.daysValid ?? 30) || 30);
-    const validUntil = body.validUntil
-      ? new Date(body.validUntil)
-      : new Date(Date.now() + daysValid * 24 * 60 * 60 * 1000);
-
-    const passwordHash = await bcrypt.hash(password, 10);
 
     const created = await prisma.user.create({
       data: {
         email,
-        passwordHash,
-        fullName,
-        role,
-        status,
-        parentAdminId,
-        allowedCountries,
+        fullName:
+          body.fullName || body.name ? String(body.fullName || body.name).trim() : null,
+        passwordHash: hashPassword(rawPassword || crypto.randomBytes(12).toString('hex')),
+        role: targetRole,
+        status: normalizedStatus,
+        parentAdminId: actor.userId || null,
         validUntil,
-        maxDevices,
-        maxSubAccounts,
-        quotaTotal,
+        maxDevices: enforcedMaxDevices,
+        quotaTotal: Number(body.quotaTotal ?? 100),
         quotaUsed: 0,
-      },
-      select: {
-        id: true,
-        email: true,
-        fullName: true,
-        role: true,
-        status: true,
-        parentAdminId: true,
-        allowedCountries: true,
-        validUntil: true,
-        maxDevices: true,
-        maxSubAccounts: true,
-        quotaTotal: true,
-        quotaUsed: true,
-        createdAt: true,
       },
     });
 
-    return NextResponse.json({ user: created }, { status: 201 });
+    return NextResponse.json({ ok: true, id: created.id, user: created }, { status: 201 });
   } catch (err) {
-    console.error('POST /api/admin/users error:', err);
-    return NextResponse.json({ error: 'Lỗi tạo tài khoản mới.' }, { status: 500 });
+    console.error('[admin/users][POST] error:', err);
+    return NextResponse.json({ error: 'Không thể lưu tài khoản.' }, { status: 500 });
   }
 }

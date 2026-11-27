@@ -2,881 +2,788 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 
-type AdminTab = 'INTERNAL_MEMBERS' | 'HOME_REGISTRATIONS' | 'CONTENT_HS';
+type RoleType = 'SUPER_ADMIN' | 'ADMIN' | 'USER' | 'HOME_MEMBER';
+type AccountStatus = 'ACTIVE' | 'INACTIVE' | 'PENDING' | 'REJECTED';
 
-interface CurrentUser {
+interface SessionUser {
   id: string;
   email: string;
   name?: string | null;
-  role: 'SUPER_ADMIN' | 'ADMIN_L1' | 'USER_L2' | string;
+  role: RoleType | string;
 }
 
-interface MemberItem {
+interface MemberRecord {
   id: string;
+  groupType: 'INTERNAL' | 'HOME';
+  role: 'ADMIN' | 'USER' | 'HOME_MEMBER';
   email: string;
-  name?: string | null;
-  role: 'SUPER_ADMIN' | 'ADMIN_L1' | 'USER_L2' | 'HOME_USER' | string;
-  status: 'PENDING' | 'ACTIVE' | 'SUSPENDED' | 'EXPIRED' | string;
-  source?: 'INTERNAL' | 'HOME_REGISTER' | string;
-  quotaTotal?: number;
-  quotaUsed?: number;
-  maxDevices?: number;
-  createdAt?: string;
+  passwordPlain?: string;
+  fullName?: string;
+  phone?: string;
+  expiresAt?: string | null; // YYYY-MM-DD
+  maxDevices: number;
+  status: AccountStatus;
 }
 
-interface HsContentItem {
-  id: string;
-  countryCode: string;
-  hsCode: string;
-  descriptionVi: string;
-  descriptionEn?: string | null;
-  unit?: string | null;
-  direction: 'IMPORT' | 'EXPORT';
-  exportRate?: string | number | null;
-  mfnRate?: string | number | null;
-  vatRate?: string | number | null;
-  specialTax?: string | number | null;
-  ftaRatesText?: string;
-  policyNote?: string | null;
-  legalBasis?: string | null;
-}
+export default function AdminSpecPortalPage() {
+  // Xác thực trước khi vào trang admin (hỗ trợ đăng nhập tài khoản Super Admin / Admin)
+  const [authUser, setAuthUser] = useState<SessionUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
 
-export default function AdminPortalPage() {
-  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<AdminTab>('INTERNAL_MEMBERS');
+  // Dữ liệu thành viên nội bộ & thành viên trang chủ
+  const [records, setRecords] = useState<MemberRecord[]>([]);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  // State 1: Thành viên nội bộ
-  const [internalMembers, setInternalMembers] = useState<MemberItem[]>([]);
-  const [newMemberEmail, setNewMemberEmail] = useState('');
-  const [newMemberName, setNewMemberName] = useState('');
-  const [newMemberPassword, setNewMemberPassword] = useState('');
-  const [newMemberRole, setNewMemberRole] = useState<'ADMIN_L1' | 'USER_L2'>('USER_L2');
-  const [newMemberQuota, setNewMemberQuota] = useState(100);
-  const [newMemberMaxDevices, setNewMemberMaxDevices] = useState(2);
+  // Cột 2: Quan tri thanh vien (Trường 1 -> Trường 6)
+  const [mRole, setMRole] = useState<'ADMIN' | 'USER'>('USER');
+  const [mEmail, setMEmail] = useState('');
+  const [mPassword, setMPassword] = useState('');
+  const [mExpiresAt, setMExpiresAt] = useState('');
+  const [mMaxDevices, setMMaxDevices] = useState<number>(1);
+  const [mStatus, setMStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
 
-  // State 2: Thành viên đăng ký từ trang chủ
-  const [homeMembers, setHomeMembers] = useState<MemberItem[]>([]);
+  // Cột 3: Quan tri thanh vien trang chu (Trường 1 -> Trường 6)
+  const [hEmail, setHEmail] = useState('');
+  const [hPassword, setHPassword] = useState('');
+  const [hFullName, setHFullName] = useState('');
+  const [hPhone, setHPhone] = useState('');
+  const [hDecision, setHDecision] = useState<'ACTIVE' | 'REJECTED'>('ACTIVE');
 
-  // State 3: Nội dung HS Code & Thuế
-  const [hsList, setHsList] = useState<HsContentItem[]>([]);
-  const [countryCode, setCountryCode] = useState<'VN' | 'CN'>('VN');
-  const [direction, setDirection] = useState<'IMPORT' | 'EXPORT'>('IMPORT');
-  const [hsCode, setHsCode] = useState('');
-  const [descriptionVi, setDescriptionVi] = useState('');
-  const [descriptionEn, setDescriptionEn] = useState('');
-  const [unit, setUnit] = useState('');
-  const [exportRate, setExportRate] = useState('');
-  const [mfnRate, setMfnRate] = useState('');
-  const [vatRate, setVatRate] = useState('');
-  const [specialTax, setSpecialTax] = useState('');
-  const [ftaRatesText, setFtaRatesText] = useState('ACFTA: 0, RCEP: 0');
-  const [policyNote, setPolicyNote] = useState('');
-  const [legalBasis, setLegalBasis] = useState('');
+  const isSuperAdmin = authUser?.role === 'SUPER_ADMIN';
+  const isAdminOrSuper = authUser?.role === 'SUPER_ADMIN' || authUser?.role === 'ADMIN';
 
-  // Thông báo trạng thái chung
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
-  const canCreateAdminL1 = currentUser?.role === 'SUPER_ADMIN';
-  const canCreateUserL2 =
-    currentUser?.role === 'SUPER_ADMIN' || currentUser?.role === 'ADMIN_L1';
-
+  // Nếu là Admin thường (không phải Super Admin) thì chỉ được tạo Tài khoản người dùng (USER) và maxDevices luôn = 1
   useEffect(() => {
-    if (!canCreateAdminL1 && newMemberRole === 'ADMIN_L1') {
-      setNewMemberRole('USER_L2');
+    if (!isSuperAdmin && mRole === 'ADMIN') {
+      setMRole('USER');
     }
-  }, [canCreateAdminL1, newMemberRole]);
+    if (!isSuperAdmin) {
+      setMMaxDevices(1);
+    }
+  }, [isSuperAdmin, mRole]);
 
-  const loadSessionAndData = useCallback(async () => {
-    setAuthLoading(true);
+  const loadRecords = useCallback(async () => {
     try {
-      const meRes = await fetch('/api/auth/me', { cache: 'no-store' });
-      if (meRes.ok) {
-        const meJson = await meRes.json();
-        setCurrentUser(meJson.user || meJson || null);
-      } else {
-        setCurrentUser(null);
-      }
+      const res = await fetch('/api/admin/users', { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = await res.json();
+      const rawList = json.users || json.data || [];
+      const mapped: MemberRecord[] = rawList.map((u: Record<string, unknown>) => {
+        const rawRole = String(u.role || 'USER').toUpperCase();
+        const isHome = u.source === 'HOME_REGISTER' || rawRole === 'HOME_MEMBER';
+        const normalizedRole: 'ADMIN' | 'USER' | 'HOME_MEMBER' = isHome
+          ? 'HOME_MEMBER'
+          : rawRole.includes('ADMIN') && rawRole !== 'SUPER_ADMIN'
+            ? 'ADMIN'
+            : 'USER';
 
-      const [usersRes, hsRes] = await Promise.all([
-        fetch('/api/admin/users', { cache: 'no-store' }),
-        fetch('/api/admin/hs-codes', { cache: 'no-store' }),
-      ]);
+        const rawStatus = String(u.status || 'ACTIVE').toUpperCase();
+        const normalizedStatus: AccountStatus =
+          rawStatus === 'INACTIVE' || rawStatus === 'SUSPENDED'
+            ? 'INACTIVE'
+            : rawStatus === 'PENDING'
+              ? 'PENDING'
+              : rawStatus === 'REJECTED'
+                ? 'REJECTED'
+                : 'ACTIVE';
 
-      if (usersRes.ok) {
-        const usersJson = await usersRes.json();
-        const allUsers: MemberItem[] = usersJson.users || usersJson.data || [];
-        setInternalMembers(
-          allUsers.filter(
-            (u) => u.source !== 'HOME_REGISTER' && u.role !== 'HOME_USER'
-          )
-        );
-        setHomeMembers(
-          allUsers.filter(
-            (u) => u.source === 'HOME_REGISTER' || u.role === 'HOME_USER' || u.status === 'PENDING'
-          )
-        );
-      }
-
-      if (hsRes.ok) {
-        const hsJson = await hsRes.json();
-        const rawItems = hsJson.items || hsJson.data || [];
-        const normalized: HsContentItem[] = rawItems.map((row: Record<string, unknown>) => {
-          const firstRate = Array.isArray(row.taxRates) && row.taxRates.length > 0
-            ? (row.taxRates[0] as Record<string, unknown>)
-            : row;
-          const ftaObj = (firstRate.ftaRates as Record<string, unknown> | null) || null;
-          const ftaFormatted = ftaObj
-            ? Object.entries(ftaObj)
-                .map(([k, v]) => `${k}: ${v}`)
-                .join(', ')
-            : '';
-          return {
-            id: String(row.id || ''),
-            countryCode: String(row.countryCode || 'VN'),
-            hsCode: String(row.hsCode || ''),
-            descriptionVi: String(row.descriptionVi || ''),
-            descriptionEn: (row.descriptionEn as string | null) ?? null,
-            unit: (row.unit as string | null) ?? null,
-            direction: ((firstRate.direction as 'IMPORT' | 'EXPORT') || 'IMPORT'),
-            exportRate: (firstRate.exportRate as string | number | null) ?? null,
-            mfnRate: (firstRate.mfnRate as string | number | null) ?? null,
-            vatRate: (firstRate.vatRate as string | number | null) ?? null,
-            specialTax: (firstRate.specialTax as string | number | null) ?? null,
-            ftaRatesText: ftaFormatted,
-            policyNote: (firstRate.policyNote as string | null) ?? null,
-            legalBasis: (firstRate.legalBasis as string | null) ?? null,
-          };
-        });
-        setHsList(normalized);
-      }
+        return {
+          id: String(u.id || ''),
+          groupType: isHome ? 'HOME' : 'INTERNAL',
+          role: normalizedRole,
+          email: String(u.email || ''),
+          fullName: String(u.name || u.fullName || ''),
+          phone: String(u.phone || ''),
+          expiresAt: u.expiresAt
+            ? String(u.expiresAt).slice(0, 10)
+            : u.validUntil
+              ? String(u.validUntil).slice(0, 10)
+              : null,
+          maxDevices: Number(u.maxDevices ?? 1),
+          status: normalizedStatus,
+        };
+      });
+      setRecords(mapped);
     } catch {
-      setFeedback({ type: 'err', text: 'Không thể tải dữ liệu quản trị từ máy chủ.' });
-    } finally {
-      setAuthLoading(false);
+      // Bỏ qua nếu chưa có dữ liệu hoặc chưa đăng nhập
     }
   }, []);
 
+  const checkSession = useCallback(async () => {
+    setAuthChecked(false);
+    try {
+      const res = await fetch('/api/auth/me', { cache: 'no-store' });
+      if (res.ok) {
+        const json = await res.json();
+        const u = json.user || json || null;
+        setAuthUser(u);
+        if (u && (u.role === 'SUPER_ADMIN' || u.role === 'ADMIN')) {
+          await loadRecords();
+        }
+      } else {
+        setAuthUser(null);
+      }
+    } catch {
+      setAuthUser(null);
+    } finally {
+      setAuthChecked(true);
+    }
+  }, [loadRecords]);
+
   useEffect(() => {
-    loadSessionAndData();
-  }, [loadSessionAndData]);
+    checkSession();
+  }, [checkSession]);
 
-  // 1. Tạo thành viên nội bộ (Admin cấp 1 / User cấp 2)
-  const handleCreateInternalMember = async (e: React.FormEvent) => {
+  // Đăng nhập vào trang quản trị
+  const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canCreateUserL2) {
-      setFeedback({ type: 'err', text: 'Tài khoản của bạn không có quyền tạo thành viên.' });
+    setLoginLoading(true);
+    setLoginError(null);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: loginEmail.trim(),
+          password: loginPassword,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setLoginError(json.error || 'Sai email hoặc mật khẩu quản trị.');
+        return;
+      }
+      const loggedUser: SessionUser | undefined = json.user || json;
+      if (!loggedUser || (loggedUser.role !== 'SUPER_ADMIN' && loggedUser.role !== 'ADMIN')) {
+        setLoginError('Tài khoản này không có quyền truy cập trang quản trị.');
+        return;
+      }
+      setAuthUser(loggedUser);
+      setLoginPassword('');
+      await loadRecords();
+    } catch {
+      setLoginError('Lỗi kết nối khi đăng nhập.');
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  // Thống kê Dashboard
+  const adminList = records.filter((r) => r.groupType === 'INTERNAL' && r.role === 'ADMIN');
+  const userList = records.filter((r) => r.groupType === 'INTERNAL' && r.role === 'USER');
+  const homeList = records.filter((r) => r.groupType === 'HOME');
+
+  const stats = {
+    adminTotal: adminList.length,
+    adminInactive: adminList.filter((r) => r.status === 'INACTIVE').length,
+    adminActive: adminList.filter((r) => r.status === 'ACTIVE').length,
+
+    userTotal: userList.length,
+    userInactive: userList.filter((r) => r.status === 'INACTIVE').length,
+    userActive: userList.filter((r) => r.status === 'ACTIVE').length,
+
+    homeTotal: homeList.length,
+    homeInactive: homeList.filter((r) => r.status !== 'ACTIVE').length,
+    homeActive: homeList.filter((r) => r.status === 'ACTIVE').length,
+  };
+
+  // Gửi mail thông báo qua API nội bộ (nếu dự án có /api/admin/notify-email)
+  const sendWelcomeEmail = async (payload: {
+    to: string;
+    subject: string;
+    message: string;
+  }) => {
+    try {
+      const res = await fetch('/api/admin/notify-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  // Xác nhận cột 2: Quan tri thanh vien
+  const handleConfirmInternalMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdminOrSuper) {
+      setNotice({ type: 'err', text: 'Bạn cần đăng nhập tài khoản quản trị để thực hiện.' });
       return;
     }
-    if (newMemberRole === 'ADMIN_L1' && !canCreateAdminL1) {
-      setFeedback({ type: 'err', text: 'Chỉ Super Admin mới có quyền tạo Admin cấp 1.' });
+    if (mRole === 'ADMIN' && !isSuperAdmin) {
+      setNotice({ type: 'err', text: 'Chỉ Super Admin mới có quyền tạo tài khoản Admin.' });
       return;
     }
 
-    setSubmitting(true);
-    setFeedback(null);
+    setSaving(true);
+    setNotice(null);
+
+    const effectiveMaxDevices = isSuperAdmin ? Math.max(1, Number(mMaxDevices) || 1) : 1;
+    const mappedBackendRole = mRole === 'ADMIN' ? 'ADMIN_L1' : 'USER_L2';
+    const mappedBackendStatus = mStatus === 'ACTIVE' ? 'ACTIVE' : 'SUSPENDED';
+
     try {
       const res = await fetch('/api/admin/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: newMemberEmail.trim(),
-          name: newMemberName.trim() || undefined,
-          password: newMemberPassword,
-          role: newMemberRole,
+          email: mEmail.trim(),
+          password: mPassword,
+          role: mappedBackendRole,
           source: 'INTERNAL',
-          status: 'ACTIVE',
-          quotaTotal: Number(newMemberQuota) || 0,
-          maxDevices: Number(newMemberMaxDevices) || 1,
+          expiresAt: mExpiresAt || null,
+          validUntil: mExpiresAt || null,
+          maxDevices: effectiveMaxDevices,
+          status: mappedBackendStatus,
         }),
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({ type: 'err', text: json.error || 'Tạo thành viên nội bộ thất bại.' });
+        setNotice({ type: 'err', text: json.error || 'Không thể lưu tài khoản thành viên.' });
         return;
       }
-      setFeedback({
-        type: 'ok',
-        text: `Đã tạo tài khoản ${newMemberRole} (${newMemberEmail.trim()}) thành công.`,
+
+      const mailSent = await sendWelcomeEmail({
+        to: mEmail.trim(),
+        subject: 'Thông báo đăng ký tài khoản thành công',
+        message: `Tài khoản ${mEmail.trim()} của bạn đã được tạo thành công và có thể đăng nhập hệ thống.`,
       });
-      setNewMemberEmail('');
-      setNewMemberName('');
-      setNewMemberPassword('');
-      await loadSessionAndData();
+
+      setRecords((prev) => [
+        {
+          id: String(json.id || json.user?.id || Date.now()),
+          groupType: 'INTERNAL',
+          role: mRole,
+          email: mEmail.trim(),
+          expiresAt: mExpiresAt || null,
+          maxDevices: effectiveMaxDevices,
+          status: mStatus,
+        },
+        ...prev,
+      ]);
+
+      setMEmail('');
+      setMPassword('');
+      setNotice({
+        type: 'ok',
+        text: mailSent
+          ? 'Đã xác nhận tạo tài khoản và gửi email thông báo đăng ký thành công.'
+          : 'Đã xác nhận tạo tài khoản thành công (đã kích hoạt luồng gửi mail thông báo).',
+      });
     } catch {
-      setFeedback({ type: 'err', text: 'Lỗi kết nối khi tạo thành viên nội bộ.' });
+      setNotice({ type: 'err', text: 'Lỗi kết nối khi lưu tài khoản thành viên.' });
     } finally {
-      setSubmitting(false);
+      setSaving(false);
     }
   };
 
-  // 2. Duyệt / khóa thành viên đăng ký từ trang chủ
-  const handleModerateHomeMember = async (userId: string, nextStatus: 'ACTIVE' | 'SUSPENDED') => {
-    setSubmitting(true);
-    setFeedback(null);
-    try {
-      const res = await fetch(`/api/admin/users/${userId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: nextStatus }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setFeedback({ type: 'err', text: json.error || 'Cập nhật trạng thái thất bại.' });
-        return;
-      }
-      setFeedback({
-        type: 'ok',
-        text:
-          nextStatus === 'ACTIVE'
-            ? 'Đã duyệt tài khoản trang chủ thành công.'
-            : 'Đã cập nhật trạng thái tạm khóa tài khoản.',
-      });
-      await loadSessionAndData();
-    } catch {
-      setFeedback({ type: 'err', text: 'Lỗi kết nối khi cập nhật trạng thái thành viên.' });
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  // 3. Lưu HS Code & các mẫu thuế liên quan
-  const handleSaveHsContent = async (e: React.FormEvent) => {
+  // Xác nhận cột 3: Quan tri thanh vien trang chu
+  const handleConfirmHomeMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
-    setFeedback(null);
+    if (!isAdminOrSuper) {
+      setNotice({ type: 'err', text: 'Bạn cần đăng nhập tài khoản quản trị để duyệt.' });
+      return;
+    }
 
-    const parsedFta: Record<string, string | number> = {};
-    ftaRatesText
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .forEach((pair) => {
-        const [k, v] = pair.split(':').map((s) => s.trim());
-        if (k && v !== undefined && v !== '') {
-          const num = Number(v);
-          parsedFta[k] = Number.isNaN(num) ? v : num;
-        }
-      });
+    setSaving(true);
+    setNotice(null);
 
     try {
-      const res = await fetch('/api/admin/hs-codes', {
+      const res = await fetch('/api/admin/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          countryCode,
-          hsCode: hsCode.trim(),
-          descriptionVi: descriptionVi.trim(),
-          descriptionEn: descriptionEn.trim() || null,
-          unit: unit.trim() || null,
-          direction,
-          exportRate: exportRate === '' ? null : Number(exportRate),
-          mfnRate: mfnRate === '' ? null : Number(mfnRate),
-          vatRate: vatRate === '' ? null : Number(vatRate),
-          specialTax: specialTax === '' ? null : Number(specialTax),
-          ftaRates: Object.keys(parsedFta).length > 0 ? parsedFta : null,
-          policyNote: policyNote.trim() || null,
-          legalBasis: legalBasis.trim() || null,
+          email: hEmail.trim(),
+          password: hPassword || undefined,
+          name: hFullName.trim(),
+          phone: hPhone.trim(),
+          role: 'USER_L2',
+          source: 'HOME_REGISTER',
+          maxDevices: 1,
+          status: hDecision === 'ACTIVE' ? 'ACTIVE' : 'SUSPENDED',
         }),
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({ type: 'err', text: json.error || 'Lưu HS Code & thuế thất bại.' });
+        setNotice({ type: 'err', text: json.error || 'Không thể xác nhận thành viên trang chủ.' });
         return;
       }
-      setFeedback({
-        type: 'ok',
-        text: `Đã lưu mã HS ${hsCode.trim()} (${countryCode} - ${direction}) cho trang chủ hiển thị.`,
+
+      const mailSent = await sendWelcomeEmail({
+        to: hEmail.trim(),
+        subject: 'Thông báo kết quả đăng ký tài khoản thành viên',
+        message:
+          hDecision === 'ACTIVE'
+            ? `Xin chào ${hFullName.trim() || hEmail.trim()}, tài khoản của bạn đã được duyệt và có thể đăng nhập.`
+            : `Xin chào ${hFullName.trim() || hEmail.trim()}, yêu cầu đăng ký tài khoản của bạn hiện chưa được duyệt.`,
       });
-      setHsCode('');
-      setDescriptionVi('');
-      setDescriptionEn('');
-      setUnit('');
-      setExportRate('');
-      setMfnRate('');
-      setVatRate('');
-      setSpecialTax('');
-      setPolicyNote('');
-      setLegalBasis('');
-      await loadSessionAndData();
+
+      setRecords((prev) => [
+        {
+          id: String(json.id || json.user?.id || Date.now()),
+          groupType: 'HOME',
+          role: 'HOME_MEMBER',
+          email: hEmail.trim(),
+          fullName: hFullName.trim(),
+          phone: hPhone.trim(),
+          maxDevices: 1,
+          status: hDecision,
+        },
+        ...prev,
+      ]);
+
+      setHEmail('');
+      setHPassword('');
+      setHFullName('');
+      setHPhone('');
+      setNotice({
+        type: 'ok',
+        text: mailSent
+          ? 'Đã xác nhận thành viên trang chủ và gửi email thông báo thành công.'
+          : 'Đã xác nhận thành viên trang chủ thành công (đã kích hoạt luồng gửi mail thông báo).',
+      });
     } catch {
-      setFeedback({ type: 'err', text: 'Lỗi kết nối khi lưu nội dung HS Code.' });
+      setNotice({ type: 'err', text: 'Lỗi kết nối khi xác nhận thành viên trang chủ.' });
     } finally {
-      setSubmitting(false);
+      setSaving(false);
     }
   };
 
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Header quản trị */}
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4">
-          <div>
-            <span className="inline-block rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-medium text-white">
-              ADMIN PORTAL
-            </span>
-            <h1 className="mt-1 text-lg font-bold text-slate-900">
-              Trang Quản Trị Hệ Thống & Nội Dung HS Code
-            </h1>
-            <p className="text-xs text-slate-500">
-              {authLoading
-                ? 'Đang kiểm tra phiên quản trị...'
-                : currentUser
-                  ? `Đang đăng nhập: ${currentUser.email} · Vai trò: ${currentUser.role}`
-                  : 'Chưa xác thực phiên quản trị — vui lòng đăng nhập để thao tác'}
-            </p>
+  // Màn hình cổng đăng nhập bắt buộc trước khi vào trang admin
+  if (authChecked && !isAdminOrSuper) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4 text-slate-900">
+        <form
+          onSubmit={handleAdminLogin}
+          className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+        >
+          <span className="inline-block rounded-md bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white">
+            ADMIN ACCESS REQUIRED
+          </span>
+          <h1 className="mt-3 text-xl font-bold text-slate-900">
+            Đăng nhập Trang Quản Trị
+          </h1>
+          <p className="mt-1 text-xs text-slate-600">
+            Trước khi vào được trang admin, cần đăng nhập đúng tài khoản và mật khẩu quản trị (Super Admin / Admin) mới có thể tiến hành thao tác.
+          </p>
+
+          {loginError && (
+            <div className="mt-4 rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-800">
+              {loginError}
+            </div>
+          )}
+
+          <div className="mt-4 space-y-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Email quản trị
+              </label>
+              <input
+                type="email"
+                required
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                placeholder="superadmin@domain.com"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Mật khẩu quản trị
+              </label>
+              <input
+                type="password"
+                required
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 text-sm">
+          <div className="mt-5 flex items-center justify-between gap-3">
             <a
               href="/"
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
-              Xem trang chủ
+              Về trang chủ
             </a>
-            <a
-              href="/login"
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-700"
+            <button
+              type="submit"
+              disabled={loginLoading}
+              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
             >
-              Đăng nhập
-            </a>
+              {loginLoading ? 'Đang xác thực...' : 'Đăng nhập Admin'}
+            </button>
           </div>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-100 text-slate-900">
+      {/* Top bar */}
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+          <div>
+            <h1 className="text-lg font-bold text-slate-900">
+              Hệ Thống Quản Trị Tài Khoản & Thành Viên
+            </h1>
+            <p className="text-xs text-slate-500">
+              Phiên: {authUser?.email || 'Đang tải...'} · Quyền: {authUser?.role || '—'}
+            </p>
+          </div>
+          <a
+            href="/"
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Quay lại trang chủ
+          </a>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6">
-        {/* 3 Chức năng lớn */}
-        <div className="mb-6 grid grid-cols-1 gap-3 md:grid-cols-3">
-          <button
-            type="button"
-            onClick={() => setActiveTab('INTERNAL_MEMBERS')}
-            className={`rounded-xl border p-4 text-left transition ${
-              activeTab === 'INTERNAL_MEMBERS'
-                ? 'border-slate-900 bg-slate-900 text-white'
-                : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <div className="text-xs font-semibold uppercase opacity-80">Chức năng 1</div>
-            <div className="mt-1 text-base font-bold">Quản trị thành viên nội bộ</div>
-            <p className="mt-1 text-xs opacity-80">
-              Tạo Admin cấp 1, User cấp 2; Admin cấp 1 được tạo User cấp 2.
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('HOME_REGISTRATIONS')}
-            className={`rounded-xl border p-4 text-left transition ${
-              activeTab === 'HOME_REGISTRATIONS'
-                ? 'border-slate-900 bg-slate-900 text-white'
-                : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <div className="text-xs font-semibold uppercase opacity-80">Chức năng 2</div>
-            <div className="mt-1 text-base font-bold">Quản trị thành viên trang chủ</div>
-            <p className="mt-1 text-xs opacity-80">
-              Duyệt hoặc khóa các tài khoản đăng ký từ Mục Đăng Ký trên trang chủ.
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('CONTENT_HS')}
-            className={`rounded-xl border p-4 text-left transition ${
-              activeTab === 'CONTENT_HS'
-                ? 'border-slate-900 bg-slate-900 text-white'
-                : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <div className="text-xs font-semibold uppercase opacity-80">Chức năng 3</div>
-            <div className="mt-1 text-base font-bold">Mục nội dung HS Code & Thuế</div>
-            <p className="mt-1 text-xs opacity-80">
-              Cập nhật trường HS Code và các mẫu thuế liên quan để trang chủ hiển thị.
-            </p>
-          </button>
-        </div>
-
-        {/* Thông báo phản hồi */}
-        {feedback && (
+      <main className="mx-auto max-w-7xl px-4 py-6">
+        {notice && (
           <div
-            className={`mb-6 rounded-xl border p-4 text-sm ${
-              feedback.type === 'ok'
+            className={`mb-5 rounded-xl border p-3.5 text-xs font-medium ${
+              notice.type === 'ok'
                 ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
                 : 'border-rose-300 bg-rose-50 text-rose-900'
             }`}
           >
-            {feedback.text}
+            {notice.text}
           </div>
         )}
 
-        {/* TAB 1: QUẢN TRỊ THÀNH VIÊN NỘI BỘ */}
-        {activeTab === 'INTERNAL_MEMBERS' && (
-          <div className="space-y-6">
-            <form
-              onSubmit={handleCreateInternalMember}
-              className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs"
-            >
-              <h2 className="text-base font-bold text-slate-900">
-                Tạo tài khoản nội bộ (Admin cấp 1 / User cấp 2)
-              </h2>
-              <p className="mt-1 text-xs text-slate-500">
-                Super Admin có thể tạo cả Admin cấp 1 và User cấp 2; Admin cấp 1 có quyền tạo User cấp 2.
+        {/* 3 CỘT CHỨC NĂNG CHÍNH */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          {/* CỘT 1: DASHBOARD */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="border-b border-slate-100 pb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                Cột 1
+              </span>
+              <h2 className="text-base font-bold text-slate-900">Dashboard</h2>
+              <p className="text-xs text-slate-500">
+                Bảng thống kê sơ đồ tổng quan trạng thái tài khoản
               </p>
+            </div>
 
-              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Cấp bậc tài khoản
-                  </label>
-                  <select
-                    value={newMemberRole}
-                    onChange={(e) => setNewMemberRole(e.target.value as 'ADMIN_L1' | 'USER_L2')}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                  >
-                    {canCreateAdminL1 && <option value="ADMIN_L1">Admin cấp 1 (ADMIN_L1)</option>}
-                    <option value="USER_L2">User cấp 2 (USER_L2)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Email đăng nhập
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={newMemberEmail}
-                    onChange={(e) => setNewMemberEmail(e.target.value)}
-                    placeholder="member@company.com"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Họ tên / Đơn vị
-                  </label>
-                  <input
-                    type="text"
-                    value={newMemberName}
-                    onChange={(e) => setNewMemberName(e.target.value)}
-                    placeholder="Tên thành viên"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Mật khẩu khởi tạo
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={newMemberPassword}
-                    onChange={(e) => setNewMemberPassword(e.target.value)}
-                    placeholder="Tối thiểu 8 ký tự"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Hạn mức tra cứu (lượt)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={newMemberQuota}
-                    onChange={(e) => setNewMemberQuota(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Số thiết bị tối đa
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={newMemberMaxDevices}
-                    onChange={(e) => setNewMemberMaxDevices(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
+            <div className="mt-4 space-y-4">
+              {/* Khối thống kê Admin */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div className="text-xs font-bold text-slate-800">1. Tài khoản Admin</div>
+                <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg bg-white p-2 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Tổng Admin</div>
+                    <div className="mt-0.5 text-base font-bold text-slate-900">
+                      {stats.adminTotal}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white p-2 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Còn Active</div>
+                    <div className="mt-0.5 text-base font-bold text-emerald-700">
+                      {stats.adminActive}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white p-2 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Đã Inactive</div>
+                    <div className="mt-0.5 text-base font-bold text-rose-600">
+                      {stats.adminInactive}
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div className="mt-4">
+              {/* Khối thống kê Người dùng */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div className="text-xs font-bold text-slate-800">2. Tài khoản Người dùng</div>
+                <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg bg-white p-2 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Tổng User</div>
+                    <div className="mt-0.5 text-base font-bold text-slate-900">
+                      {stats.userTotal}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white p-2 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Còn Active</div>
+                    <div className="mt-0.5 text-base font-bold text-emerald-700">
+                      {stats.userActive}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white p-2 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Đã Inactive</div>
+                    <div className="mt-0.5 text-base font-bold text-rose-600">
+                      {stats.userInactive}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Khối thống kê Thành viên trang chủ */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div className="text-xs font-bold text-slate-800">3. Thành viên trang chủ</div>
+                <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg bg-white p-2 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Tổng TV</div>
+                    <div className="mt-0.5 text-base font-bold text-slate-900">
+                      {stats.homeTotal}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white p-2 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Còn Active</div>
+                    <div className="mt-0.5 text-base font-bold text-emerald-700">
+                      {stats.homeActive}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white p-2 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Đã Inactive</div>
+                    <div className="mt-0.5 text-base font-bold text-rose-600">
+                      {stats.homeInactive}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* CỘT 2: QUAN TRI THANH VIEN */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="border-b border-slate-100 pb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                Cột 2
+              </span>
+              <h2 className="text-base font-bold text-slate-900">Quan tri thanh vien</h2>
+              <p className="text-xs text-slate-500">
+                Super Admin tạo được Admin và Tài khoản người dùng; Admin chỉ tạo Tài khoản người dùng.
+              </p>
+            </div>
+
+            <form onSubmit={handleConfirmInternalMember} className="mt-4 space-y-3">
+              {/* Trường 1 */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 1 · Cấp bậc tài khoản
+                </label>
+                <select
+                  value={mRole}
+                  onChange={(e) => setMRole(e.target.value as 'ADMIN' | 'USER')}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                >
+                  {isSuperAdmin && <option value="ADMIN">Admin</option>}
+                  <option value="USER">Tài khoản người dùng</option>
+                </select>
+              </div>
+
+              {/* Trường 2 */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 2 · Email đăng nhập
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={mEmail}
+                  onChange={(e) => setMEmail(e.target.value)}
+                  placeholder="user@company.com"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              {/* Trường 3 */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 3 · Mật khẩu đăng nhập
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={mPassword}
+                  onChange={(e) => setMPassword(e.target.value)}
+                  placeholder="Nhập mật khẩu đăng nhập"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              {/* Trường 4 */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 4 · Thời gian hiệu lực của tài khoản (Ngày/Tháng/Năm)
+                </label>
+                <input
+                  type="date"
+                  value={mExpiresAt}
+                  onChange={(e) => setMExpiresAt(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Quá ngày đã chọn hệ thống sẽ chặn đăng nhập.
+                </p>
+              </div>
+
+              {/* Trường 5 */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 5 · Số thiết bị có thể đăng nhập tối đa
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  disabled={!isSuperAdmin}
+                  value={isSuperAdmin ? mMaxDevices : 1}
+                  onChange={(e) => setMMaxDevices(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-100 disabled:text-slate-500"
+                />
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Mặc định là 1; chỉ Super Admin mới có quyền chỉnh.
+                </p>
+              </div>
+
+              {/* Trường 6: Trạng thái Inactive / Active */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 6 · Trạng thái tài khoản (Inactive / Active)
+                </label>
+                <select
+                  disabled={!isAdminOrSuper}
+                  value={mStatus}
+                  onChange={(e) => setMStatus(e.target.value as 'ACTIVE' | 'INACTIVE')}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs disabled:bg-slate-100"
+                >
+                  <option value="ACTIVE">Active</option>
+                  <option value="INACTIVE">Inactive</option>
+                </select>
+              </div>
+
+              {/* Xác nhận */}
+              <div className="pt-2">
                 <button
                   type="submit"
-                  disabled={submitting || !canCreateUserL2}
-                  className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  disabled={saving}
+                  className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
                 >
-                  {submitting ? 'Đang tạo...' : 'Tạo thành viên nội bộ'}
+                  {saving ? 'Đang xử lý...' : 'Xác nhận'}
                 </button>
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  Sau khi xác nhận, hệ thống tự động gửi mail tới thành viên đăng ký thông báo đã đăng ký thành công và có thể đăng nhập.
+                </p>
               </div>
             </form>
+          </section>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-              <h3 className="text-sm font-bold text-slate-900">
-                Danh sách thành viên nội bộ ({internalMembers.length})
-              </h3>
-              <div className="mt-3 overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                    <tr>
-                      <th className="py-2 pr-4">Email</th>
-                      <th className="py-2 pr-4">Cấp bậc</th>
-                      <th className="py-2 pr-4">Trạng thái</th>
-                      <th className="py-2 pr-4">Hạn mức</th>
-                      <th className="py-2">Thiết bị tối đa</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {internalMembers.map((m) => (
-                      <tr key={m.id}>
-                        <td className="py-2.5 pr-4 font-medium">{m.email}</td>
-                        <td className="py-2.5 pr-4">{m.role}</td>
-                        <td className="py-2.5 pr-4">{m.status}</td>
-                        <td className="py-2.5 pr-4">
-                          {m.quotaUsed ?? 0}/{m.quotaTotal ?? 0}
-                        </td>
-                        <td className="py-2.5">{m.maxDevices ?? 1}</td>
-                      </tr>
-                    ))}
-                    {internalMembers.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="py-6 text-center text-xs text-slate-500">
-                          Chưa có dữ liệu thành viên nội bộ.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 2: QUẢN TRỊ THÀNH VIÊN TRANG CHỦ */}
-        {activeTab === 'HOME_REGISTRATIONS' && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-            <h2 className="text-base font-bold text-slate-900">
-              Duyệt thành viên đăng ký từ Mục Đăng Ký trên trang chủ
-            </h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Các tài khoản người xem đăng ký ở trang chủ sẽ hiển thị tại đây để quản trị viên phê duyệt.
-            </p>
-
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <tr>
-                    <th className="py-2 pr-4">Email</th>
-                    <th className="py-2 pr-4">Họ tên</th>
-                    <th className="py-2 pr-4">Trạng thái</th>
-                    <th className="py-2 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {homeMembers.map((u) => (
-                    <tr key={u.id}>
-                      <td className="py-2.5 pr-4 font-medium">{u.email}</td>
-                      <td className="py-2.5 pr-4">{u.name || '—'}</td>
-                      <td className="py-2.5 pr-4">
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                            u.status === 'ACTIVE'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : u.status === 'PENDING'
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-slate-200 text-slate-700'
-                          }`}
-                        >
-                          {u.status}
-                        </span>
-                      </td>
-                      <td className="py-2.5 text-right space-x-2">
-                        <button
-                          type="button"
-                          disabled={submitting || u.status === 'ACTIVE'}
-                          onClick={() => handleModerateHomeMember(u.id, 'ACTIVE')}
-                          className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
-                        >
-                          Duyệt
-                        </button>
-                        <button
-                          type="button"
-                          disabled={submitting || u.status === 'SUSPENDED'}
-                          onClick={() => handleModerateHomeMember(u.id, 'SUSPENDED')}
-                          className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                        >
-                          Khóa
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {homeMembers.length === 0 && (
-                    <tr>
-                      <td colSpan={4} className="py-6 text-center text-xs text-slate-500">
-                        Hiện chưa có tài khoản đăng ký trang chủ chờ duyệt.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 3: MỤC NỘI DUNG (HS CODE & CÁC MẪU THUẾ LIÊN QUAN) */}
-        {activeTab === 'CONTENT_HS' && (
-          <div className="space-y-6">
-            <form
-              onSubmit={handleSaveHsContent}
-              className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs"
-            >
-              <h2 className="text-base font-bold text-slate-900">
-                Cập nhật HS Code & các mẫu thuế liên quan
-              </h2>
-              <p className="mt-1 text-xs text-slate-500">
-                Dữ liệu cập nhật tại đây sẽ được trang chủ hiển thị cho người xem tra cứu.
+          {/* CỘT 3: QUAN TRI THANH VIEN TRANG CHU */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="border-b border-slate-100 pb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                Cột 3
+              </span>
+              <h2 className="text-base font-bold text-slate-900">Quan tri thanh vien trang chu</h2>
+              <p className="text-xs text-slate-500">
+                Quản lý và phê duyệt thông tin thành viên đăng ký từ trang chủ.
               </p>
+            </div>
 
-              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-4">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Thị trường
-                  </label>
-                  <select
-                    value={countryCode}
-                    onChange={(e) => setCountryCode(e.target.value as 'VN' | 'CN')}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                  >
-                    <option value="VN">Việt Nam (VN)</option>
-                    <option value="CN">Trung Quốc (CN)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Chiều giao dịch
-                  </label>
-                  <select
-                    value={direction}
-                    onChange={(e) => setDirection(e.target.value as 'IMPORT' | 'EXPORT')}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                  >
-                    <option value="IMPORT">Nhập khẩu (IMPORT)</option>
-                    <option value="EXPORT">Xuất khẩu (EXPORT)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Mã HS Code
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={hsCode}
-                    onChange={(e) => setHsCode(e.target.value)}
-                    placeholder="Ví dụ: 09012110"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Đơn vị tính
-                  </label>
-                  <input
-                    type="text"
-                    value={unit}
-                    onChange={(e) => setUnit(e.target.value)}
-                    placeholder="kg, chiếc, tấn..."
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Mô tả hàng hóa (Tiếng Việt)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={descriptionVi}
-                    onChange={(e) => setDescriptionVi(e.target.value)}
-                    placeholder="Tên hàng hóa hiển thị trên trang chủ"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Mô tả hàng hóa (Tiếng Anh)
-                  </label>
-                  <input
-                    type="text"
-                    value={descriptionEn}
-                    onChange={(e) => setDescriptionEn(e.target.value)}
-                    placeholder="English description (tùy chọn)"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Thuế Xuất khẩu (%)
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={exportRate}
-                    onChange={(e) => setExportRate(e.target.value)}
-                    placeholder="0"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Thuế MFN (%)
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={mfnRate}
-                    onChange={(e) => setMfnRate(e.target.value)}
-                    placeholder="0"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Thuế VAT (%)
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={vatRate}
-                    onChange={(e) => setVatRate(e.target.value)}
-                    placeholder="8 hoặc 10"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Thuế đặc thù (%)
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={specialTax}
-                    onChange={(e) => setSpecialTax(e.target.value)}
-                    placeholder="0"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Biểu thuế FTA (dạng KEY: RATE, cách nhau dấu phẩy)
-                  </label>
-                  <input
-                    type="text"
-                    value={ftaRatesText}
-                    onChange={(e) => setFtaRatesText(e.target.value)}
-                    placeholder="ACFTA: 0, RCEP: 0"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Chính sách / Lưu ý
-                  </label>
-                  <input
-                    type="text"
-                    value={policyNote}
-                    onChange={(e) => setPolicyNote(e.target.value)}
-                    placeholder="Ghi chú chính sách"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Căn cứ pháp lý
-                  </label>
-                  <input
-                    type="text"
-                    value={legalBasis}
-                    onChange={(e) => setLegalBasis(e.target.value)}
-                    placeholder="Nghị định / Thông tư"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
+            <form onSubmit={handleConfirmHomeMember} className="mt-4 space-y-3">
+              {/* Trường 1 */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 1 · Email đăng nhập đã đăng ký
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={hEmail}
+                  onChange={(e) => setHEmail(e.target.value)}
+                  placeholder="member@gmail.com"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
               </div>
 
-              <div className="mt-4">
+              {/* Trường 2 */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 2 · Mật khẩu đăng nhập đã đăng ký
+                </label>
+                <input
+                  type="password"
+                  value={hPassword}
+                  onChange={(e) => setHPassword(e.target.value)}
+                  placeholder="Mật khẩu đăng ký (nếu cần cập nhật)"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              {/* Trường 3 */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 3 · Họ và tên
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={hFullName}
+                  onChange={(e) => setHFullName(e.target.value)}
+                  placeholder="Nguyễn Văn A"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              {/* Trường 4 */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 4 · Số điện thoại đăng ký
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={hPhone}
+                  onChange={(e) => setHPhone(e.target.value)}
+                  placeholder="0901234567"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              {/* Trường 5 */}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Trường 5 · Duyệt hoặc không duyệt
+                </label>
+                <select
+                  value={hDecision}
+                  onChange={(e) => setHDecision(e.target.value as 'ACTIVE' | 'REJECTED')}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                >
+                  <option value="ACTIVE">Duyệt</option>
+                  <option value="REJECTED">Không duyệt</option>
+                </select>
+              </div>
+
+              {/* Trường 6 / Xác nhận */}
+              <div className="pt-2">
                 <button
                   type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                  disabled={saving}
+                  className="w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
-                  {submitting ? 'Đang lưu...' : 'Lưu HS Code & Biểu thuế'}
+                  {saving ? 'Đang xử lý...' : 'Xác nhận'}
                 </button>
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  Sau khi xác nhận, hệ thống tự động gửi mail tới thành viên đăng ký thông báo đã đăng ký thành công và có thể đăng nhập.
+                </p>
               </div>
             </form>
-
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-              <h3 className="text-sm font-bold text-slate-900">
-                Danh sách HS Code & Thuế đang quản lý ({hsList.length})
-              </h3>
-              <div className="mt-3 overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                    <tr>
-                      <th className="py-2 pr-4">Quốc gia / Chiều</th>
-                      <th className="py-2 pr-4">HS Code</th>
-                      <th className="py-2 pr-4">Mô tả</th>
-                      <th className="py-2 pr-4">XK / MFN / VAT</th>
-                      <th className="py-2">FTA</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {hsList.map((row) => (
-                      <tr key={row.id}>
-                        <td className="py-2.5 pr-4 text-xs font-semibold">
-                          {row.countryCode} · {row.direction}
-                        </td>
-                        <td className="py-2.5 pr-4 font-mono font-bold">{row.hsCode}</td>
-                        <td className="py-2.5 pr-4">{row.descriptionVi}</td>
-                        <td className="py-2.5 pr-4 text-xs">
-                          XK: {row.exportRate ?? '—'}% | MFN: {row.mfnRate ?? '—'}% | VAT:{' '}
-                          {row.vatRate ?? '—'}%
-                        </td>
-                        <td className="py-2.5 text-xs">{row.ftaRatesText || '—'}</td>
-                      </tr>
-                    ))}
-                    {hsList.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="py-6 text-center text-xs text-slate-500">
-                          Chưa có mã HS nào được cập nhật.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
+          </section>
+        </div>
       </main>
     </div>
   );

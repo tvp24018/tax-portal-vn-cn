@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
-import { SESSION_COOKIE_NAME, registerDeviceSession } from '@/lib/auth';
-import { UserStatus } from '@prisma/client';
+import { evaluateLoginAccess } from '@/lib/auth-guards';
+import crypto from 'crypto';
+
+function signSessionToken(payload: Record<string, unknown>, secret: string): string {
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function hashToken(raw: string): string {
+  return crypto.createHash('sha256').update(raw).digest('hex');
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -19,6 +28,11 @@ export async function POST(req: NextRequest) {
 
     const user = await prisma.user.findUnique({
       where: { email },
+      include: {
+        sessions: {
+          orderBy: { lastSeenAt: 'asc' },
+        },
+      },
     });
 
     if (!user) {
@@ -28,59 +42,90 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const isMatch = await bcrypt.compare(password, user.passwordHash);
-    if (!isMatch) {
+    let passwordValid = false;
+    if (user.passwordHash && user.passwordHash.includes(':')) {
+      const [salt, originalHash] = user.passwordHash.split(':');
+      const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+      passwordValid = crypto.timingSafeEqual(
+        Buffer.from(derived, 'hex'),
+        Buffer.from(originalHash, 'hex')
+      );
+    } else if (user.passwordHash) {
+      passwordValid = user.passwordHash === password;
+    }
+
+    if (!passwordValid) {
       return NextResponse.json(
         { error: 'Email hoặc mật khẩu không chính xác.' },
         { status: 401 }
       );
     }
 
-    if (user.status === UserStatus.SUSPENDED) {
-      return NextResponse.json(
-        { error: 'Tài khoản đang bị tạm khóa. Vui lòng liên hệ quản trị viên.' },
-        { status: 403 }
-      );
-    }
+    const activeSessions = (user.sessions || []).map((s) => ({
+      sessionId: s.id,
+      deviceId: s.tokenHash,
+      lastActiveAt: s.lastSeenAt,
+    }));
 
-    if (user.validUntil && new Date(user.validUntil) < new Date()) {
-      if (user.status !== UserStatus.EXPIRED) {
-        await prisma.user.update({
-          where: { id: user.id },
-          data: { status: UserStatus.EXPIRED },
-        });
+    const currentRawToken = crypto.randomBytes(24).toString('hex');
+    const currentTokenHash = hashToken(currentRawToken);
+
+    const guard = evaluateLoginAccess(
+      {
+        id: user.id,
+        email: user.email,
+        status: user.status,
+        validUntil: user.validUntil,
+        maxDevices: user.maxDevices,
+      },
+      activeSessions.length,
+      currentTokenHash,
+      activeSessions.map((s) => s.deviceId),
+      {
+        evictOldestOnOverflow: false,
+        activeSessions,
       }
-      return NextResponse.json(
-        { error: 'Tài khoản đã hết hạn sử dụng. Vui lòng gia hạn để tiếp tục.' },
-        { status: 403 }
-      );
+    );
+
+    if (!guard.allowed) {
+      return NextResponse.json({ error: guard.error }, { status: 403 });
     }
 
-    const userAgent = req.headers.get('user-agent');
-    const { token, revokedCount } = await registerDeviceSession(
-      user.id,
-      user.role,
-      user.maxDevices,
-      userAgent
+    const createdSession = await prisma.userSession.create({
+      data: {
+        userId: user.id,
+        tokenHash: currentTokenHash,
+        userAgent: req.headers.get('user-agent') || 'unknown',
+        lastSeenAt: new Date(),
+      },
+    });
+
+    const secret = process.env.SESSION_SECRET || 'dev-fallback-secret-change-me';
+    const cookieValue = signSessionToken(
+      {
+        userId: user.id,
+        email: user.email,
+        role: user.role,
+        sessionId: createdSession.id,
+        rawToken: currentRawToken,
+      },
+      secret
     );
 
     const res = NextResponse.json({
+      ok: true,
       user: {
         id: user.id,
         email: user.email,
         fullName: user.fullName,
         role: user.role,
         status: user.status,
-        allowedCountries: user.allowedCountries,
         validUntil: user.validUntil,
         maxDevices: user.maxDevices,
-        quotaTotal: user.quotaTotal,
-        quotaUsed: user.quotaUsed,
       },
-      revokedOldSessions: revokedCount,
     });
 
-    res.cookies.set(SESSION_COOKIE_NAME, token, {
+    res.cookies.set('tax_portal_session', cookieValue, {
       httpOnly: true,
       sameSite: 'lax',
       path: '/',
@@ -89,9 +134,9 @@ export async function POST(req: NextRequest) {
 
     return res;
   } catch (err) {
-    console.error('Login error:', err);
+    console.error('[auth/login] error:', err);
     return NextResponse.json(
-      { error: 'Có lỗi xảy ra khi đăng nhập.' },
+      { error: 'Có lỗi xảy ra khi xử lý đăng nhập.' },
       { status: 500 }
     );
   }
