@@ -1,0 +1,119 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN_L1
+  USER_L2
+}
+
+enum UserStatus {
+  ACTIVE
+  EXPIRED
+  SUSPENDED
+}
+
+enum Direction {
+  EXPORT
+  IMPORT
+}
+
+model User {
+  id               String          @id @default(cuid())
+  email            String          @unique
+  passwordHash     String
+  fullName         String?
+  role             Role            @default(USER_L2)
+  status           UserStatus      @default(ACTIVE)
+  parentAdminId    String?
+  parentAdmin      User?           @relation("AdminToUsers", fields: [parentAdminId], references: [id])
+  subUsers         User[]          @relation("AdminToUsers")
+  allowedCountries String[]        @default([])
+  validUntil       DateTime?
+  maxDevices       Int             @default(1)
+  maxSubAccounts   Int             @default(0)
+  quotaTotal       Int             @default(0)
+  quotaUsed        Int             @default(0)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  billingLedgers   BillingLedger[]
+  sessions         UserSession[]
+}
+
+model UserSession {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String   @unique
+  userAgent  String?
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model BillingLedger {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amount     Decimal  @db.Decimal(14, 2)
+  currency   String   @default("VND")
+  planName   String?
+  quotaDelta Int      @default(0)
+  daysDelta  Int      @default(0)
+  note       String?
+  createdAt  DateTime @default(now())
+}
+
+model Country {
+  id       String   @id @default(cuid())
+  code     String   @unique
+  nameVi   String
+  nameEn   String
+  currency String   @default("USD")
+  isActive Boolean  @default(true)
+  hsCodes  HsCode[]
+}
+
+model HsCode {
+  id            String    @id @default(cuid())
+  countryCode   String
+  country       Country   @relation(fields: [countryCode], references: [code], onDelete: Cascade)
+  hsCode        String
+  descriptionVi String
+  descriptionEn String?
+  unit          String?
+  taxRates      TaxRate[]
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([countryCode, hsCode])
+  @@index([hsCode])
+  @@index([countryCode])
+}
+
+model TaxRate {
+  id          String    @id @default(cuid())
+  hsCodeId    String
+  hsCode      HsCode    @relation(fields: [hsCodeId], references: [id], onDelete: Cascade)
+  direction   Direction
+  exportRate  Decimal?  @db.Decimal(6, 2)
+  mfnRate     Decimal?  @db.Decimal(6, 2)
+  ftaRates    Json?
+  vatRate     Decimal?  @db.Decimal(6, 2)
+  specialTax  Decimal?  @db.Decimal(6, 2)
+  policyNote  String?
+  legalBasis  String?
+  effectiveAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([hsCodeId, direction])
+}
