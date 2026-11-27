@@ -1,16 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { canManageRole, resolveMaxDevicesByActor } from '@/lib/auth-guards';
+import { isValidEmail, normalizeEmail } from '@/lib/email-validator';
 import type { Role, UserStatus } from '@prisma/client';
 import crypto from 'crypto';
 
-function verifySessionToken(token: string | undefined, secret: string) {
+interface SessionPayload {
+  userId?: string;
+  email?: string;
+  role?: string;
+  sessionId?: string;
+  rawToken?: string;
+}
+
+function verifySessionToken(token: string | undefined, secret: string): SessionPayload | null {
   if (!token || !token.includes('.')) return null;
   const [encoded, sig] = token.split('.');
   const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
-  if (sig !== expectedSig) return null;
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
   try {
-    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
   } catch {
     return null;
   }
@@ -22,15 +37,16 @@ function hashPassword(plain: string): string {
   return `${salt}:${derived}`;
 }
 
-function mapRoleToSchema(raw?: string): Role {
-  const upper = String(raw || 'USER_L2').toUpperCase();
+function mapRoleToSchema(raw?: unknown): Role {
+  const upper = String(raw || 'USER_L2').trim().toUpperCase();
   if (upper === 'SUPER_ADMIN') return 'SUPER_ADMIN';
   if (upper === 'ADMIN' || upper === 'ADMIN_L1') return 'ADMIN_L1';
   return 'USER_L2';
 }
 
-function mapStatusToSchema(raw?: string): UserStatus {
-  const upper = String(raw || 'ACTIVE').toUpperCase();
+function mapStatusToSchema(raw?: unknown): UserStatus {
+  const upper = String(raw || 'ACTIVE').trim().toUpperCase();
+  if (upper === 'PENDING') return 'PENDING';
   if (upper === 'SUSPENDED' || upper === 'INACTIVE' || upper === 'REJECTED') {
     return 'SUSPENDED';
   }
@@ -78,12 +94,15 @@ export async function POST(req: NextRequest) {
     const token = req.cookies.get('tax_portal_session')?.value;
     const actor = verifySessionToken(token, secret);
 
-    if (!actor) {
-      return NextResponse.json({ error: 'Vui lòng đăng nhập quản trị trước.' }, { status: 401 });
+    if (!actor || (actor.role !== 'SUPER_ADMIN' && actor.role !== 'ADMIN_L1')) {
+      return NextResponse.json(
+        { error: 'Vui lòng đăng nhập quản trị trước.' },
+        { status: 401 }
+      );
     }
 
     const body = await req.json();
-    const email = String(body.email || '').trim().toLowerCase();
+    const email = normalizeEmail(body.email);
     const rawPassword = String(body.password || '');
     const targetRole = mapRoleToSchema(body.role);
 
@@ -91,9 +110,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Thiếu email tài khoản.' }, { status: 400 });
     }
 
+    if (!isValidEmail(email)) {
+      return NextResponse.json(
+        { error: 'Địa chỉ email không đúng cú pháp.' },
+        { status: 400 }
+      );
+    }
+
     if (!canManageRole(actor.role, targetRole)) {
       return NextResponse.json(
-        { error: 'Bạn không có quyền tạo tài khoản ở cấp bậc này.' },
+        { error: 'Bạn không có quyền quản lý hoặc tạo tài khoản ở cấp bậc này.' },
         { status: 403 }
       );
     }
@@ -109,6 +135,13 @@ export async function POST(req: NextRequest) {
     const existing = await prisma.user.findUnique({ where: { email } });
 
     if (existing) {
+      if (!canManageRole(actor.role, existing.role)) {
+        return NextResponse.json(
+          { error: 'Bạn không có quyền chỉnh sửa tài khoản có cấp bậc cao hơn hoặc ngang hàng.' },
+          { status: 403 }
+        );
+      }
+
       const updated = await prisma.user.update({
         where: { id: existing.id },
         data: {
@@ -123,6 +156,7 @@ export async function POST(req: NextRequest) {
           maxDevices: enforcedMaxDevices,
         },
       });
+
       return NextResponse.json({ ok: true, id: updated.id, user: updated });
     }
 

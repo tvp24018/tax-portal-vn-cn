@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { evaluateLoginAccess } from '@/lib/auth-guards';
+import { isValidEmail, normalizeEmail } from '@/lib/email-validator';
 import crypto from 'crypto';
 
 function signSessionToken(payload: Record<string, unknown>, secret: string): string {
@@ -16,12 +17,19 @@ function hashToken(raw: string): string {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const email = String(body.email || '').trim().toLowerCase();
+    const email = normalizeEmail(body.email);
     const password = String(body.password || '');
 
     if (!email || !password) {
       return NextResponse.json(
         { error: 'Vui lòng nhập đầy đủ email và mật khẩu.' },
+        { status: 400 }
+      );
+    }
+
+    if (!isValidEmail(email)) {
+      return NextResponse.json(
+        { error: 'Địa chỉ email không đúng cú pháp.' },
         { status: 400 }
       );
     }
@@ -39,6 +47,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: 'Email hoặc mật khẩu không chính xác.' },
         { status: 401 }
+      );
+    }
+
+    if (String(user.status) === 'PENDING') {
+      return NextResponse.json(
+        { error: 'Tài khoản của bạn đang chờ quản trị viên kiểm tra và duyệt.' },
+        { status: 403 }
       );
     }
 
