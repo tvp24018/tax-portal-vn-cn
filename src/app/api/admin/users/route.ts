@@ -46,8 +46,7 @@ function mapRoleToSchema(raw?: unknown): Role {
 
 function mapStatusToSchema(raw?: unknown): UserStatus {
   const upper = String(raw || 'ACTIVE').trim().toUpperCase();
-  if (upper === 'PENDING') return 'PENDING';
-  if (upper === 'SUSPENDED' || upper === 'INACTIVE' || upper === 'REJECTED') {
+  if (upper === 'SUSPENDED' || upper === 'INACTIVE' || upper === 'REJECTED' || upper === 'PENDING') {
     return 'SUSPENDED';
   }
   if (upper === 'EXPIRED') return 'EXPIRED';

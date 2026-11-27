@@ -44,9 +44,9 @@ export async function POST(req: NextRequest) {
     });
 
     if (existing) {
-      if (String(existing.status) === 'PENDING') {
+      if (existing.status === 'SUSPENDED') {
         return NextResponse.json(
-          { error: 'Email này đã gửi đăng ký và đang chờ quản trị viên duyệt.' },
+          { error: 'Email này đã được đăng ký và đang chờ quản trị viên duyệt hoặc tạm khóa.' },
           { status: 409 }
         );
       }
@@ -62,23 +62,19 @@ export async function POST(req: NextRequest) {
         fullName,
         passwordHash: hashPassword(password),
         role: 'USER_L2',
-        status: 'PENDING',
+        status: 'SUSPENDED',
         maxDevices: 1,
         maxSubAccounts: 0,
         quotaTotal: 100,
         quotaUsed: 0,
-        ...(companyOrNote
-          ? {
-              billingLedgers: {
-                create: {
-                  amount: 0,
-                  currency: 'VND',
-                  planName: 'HOME_REGISTER',
-                  note: companyOrNote,
-                },
-              },
-            }
-          : {}),
+        billingLedgers: {
+          create: {
+            amount: 0,
+            currency: 'VND',
+            planName: 'HOME_REGISTER_PENDING',
+            note: companyOrNote || 'Đăng ký mới từ trang chủ chờ duyệt',
+          },
+        },
       },
       select: {
         id: true,
