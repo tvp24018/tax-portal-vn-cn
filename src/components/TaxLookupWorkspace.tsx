@@ -118,21 +118,12 @@ export default function TaxLookupWorkspace() {
             </div>
             <div>
               <h1 className="text-base font-semibold text-slate-900">
-                Global Tax & HS Lookup SaaS
+                Global HS Code Lookup Channel
               </h1>
-              <p className="text-xs text-slate-500">
-                Chuyên tuyến thương mại Việt Nam ↔ Trung Quốc (Freemium Preview)
-              </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 text-sm">
-            <a
-              href="/account"
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Tài khoản
-            </a>
             <a
               href="/login"
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
@@ -140,10 +131,10 @@ export default function TaxLookupWorkspace() {
               Đăng nhập
             </a>
             <a
-              href="/admin"
+              href="/register"
               className="rounded-lg bg-slate-900 px-3 py-1.5 font-medium text-white hover:bg-slate-800"
             >
-              Admin CMS
+              Đăng ký
             </a>
           </div>
         </div>
