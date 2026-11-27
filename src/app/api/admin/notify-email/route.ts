@@ -22,53 +22,43 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const smtpHost = process.env.SMTP_HOST;
-    const smtpPort = process.env.SMTP_PORT ? Number(process.env.SMTP_PORT) : 587;
-    const smtpUser = process.env.SMTP_USER;
-    const smtpPass = process.env.SMTP_PASS;
-    const smtpFrom = process.env.SMTP_FROM || smtpUser || 'no-reply@tax-portal.local';
+    const webhookUrl = process.env.MAIL_WEBHOOK_URL;
 
-    // Nếu đã cấu hình SMTP thật thì thử gửi qua nodemailer
-    if (smtpHost && smtpUser && smtpPass) {
+    if (webhookUrl) {
       try {
-        const nodemailerModule = await import('nodemailer');
-        const transporter = nodemailerModule.default.createTransport({
-          host: smtpHost,
-          port: smtpPort,
-          secure: smtpPort === 465,
-          auth: {
-            user: smtpUser,
-            pass: smtpPass,
-          },
+        const res = await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ to, subject, message }),
         });
 
-        await transporter.sendMail({
-          from: smtpFrom,
-          to,
-          subject,
-          text: message,
-        });
+        if (res.ok) {
+          return NextResponse.json({
+            ok: true,
+            mode: 'webhook',
+            to,
+            subject,
+          });
+        }
 
-        return NextResponse.json({
-          ok: true,
-          mode: 'smtp',
-          to,
-          subject,
-        });
-      } catch (mailErr) {
-        console.error('[notify-email] SMTP error:', mailErr);
-        // Vẫn ghi nhận để không chặn luồng xác nhận tài khoản trên UI
+        console.warn('[notify-email] Webhook returned non-OK status:', res.status);
         return NextResponse.json({
           ok: true,
           mode: 'fallback-logged',
           to,
           subject,
-          warning: 'Gửi SMTP gặp sự cố, đã ghi nhận thông báo nội bộ.',
+        });
+      } catch (err) {
+        console.error('[notify-email] Webhook error:', err);
+        return NextResponse.json({
+          ok: true,
+          mode: 'fallback-logged',
+          to,
+          subject,
         });
       }
     }
 
-    // Chưa cấu hình SMTP: ghi nhận log và trả thành công để hoàn tất luồng xác nhận
     console.info('[notify-email] Logged notification:', { to, subject, message });
     return NextResponse.json({
       ok: true,
