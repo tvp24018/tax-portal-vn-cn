@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
-import { Role } from '@prisma/client';
+import { Role, UserStatus } from '@prisma/client';
 import { cleanCellValue, normalizeHsCode } from '@/lib/hs-template';
 
 export async function POST(req: NextRequest) {
@@ -9,6 +9,13 @@ export async function POST(req: NextRequest) {
     const actor = await getCurrentUser();
     if (!actor || (actor.role !== Role.SUPER_ADMIN && actor.role !== Role.ADMIN_L1)) {
       return NextResponse.json({ error: 'Không có quyền quản trị.' }, { status: 401 });
+    }
+
+    if (actor.status !== UserStatus.ACTIVE) {
+      return NextResponse.json(
+        { error: 'Tài khoản quản trị chưa kích hoạt hoặc đã hết hạn.' },
+        { status: 403 }
+      );
     }
 
     const body = await req.json();
