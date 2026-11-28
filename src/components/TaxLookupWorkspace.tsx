@@ -31,13 +31,6 @@ interface HsCodeResult {
   taxRates: TaxRateItem[];
 }
 
-interface QuotaInfo {
-  total: number;
-  used: number;
-  remaining: number;
-  isGuest: boolean;
-}
-
 function formatRate(val: string | number | null | undefined): string {
   if (val === null || val === undefined || val === '') return '—';
   return `${val}%`;
@@ -48,12 +41,6 @@ export default function TaxLookupWorkspace() {
   const [direction, setDirection] = useState<'IMPORT' | 'EXPORT'>('IMPORT');
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<HsCodeResult[]>([]);
-  const [quota, setQuota] = useState<QuotaInfo>({
-    total: 10,
-    used: 0,
-    remaining: 10,
-    isGuest: true,
-  });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
 
@@ -76,10 +63,6 @@ export default function TaxLookupWorkspace() {
           cache: 'no-store',
         });
         const json = await res.json();
-
-        if (json.quota) {
-          setQuota(json.quota);
-        }
 
         if (!res.ok) {
           setErrorMsg(json.error || 'Không thể tra cứu dữ liệu.');
@@ -142,41 +125,17 @@ export default function TaxLookupWorkspace() {
 
       {/* Main content */}
       <main className="mx-auto max-w-6xl px-4 py-8">
-        {/* Hero & Quota bar */}
-        <div className="mb-6 flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs md:flex-row md:items-center">
-          <div>
-            <span className="inline-block rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
-              Gói Freemium · Ưu tiên kiến trúc & CMS
-            </span>
-            <h2 className="mt-2 text-2xl font-bold tracking-tight text-slate-900">
-              Tra cứu mã HS & Biểu thuế Xuất Nhập Khẩu
-            </h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Tìm kiếm nhanh theo mã HS hoặc tên hàng hóa giữa Việt Nam và Trung Quốc.
-            </p>
-          </div>
-
-          <div className="min-w-[230px] rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>HẠN MỨC TRA CỨU</span>
-              <span>{quota.isGuest ? 'Khách (Free)' : 'Tài khoản'}</span>
-            </div>
-            <div className="mt-1 flex items-baseline justify-between">
-              <span className="text-2xl font-bold text-slate-900">
-                {quota.remaining}
-                <span className="text-sm font-normal text-slate-500">/{quota.total} lượt</span>
-              </span>
-              <span className="text-xs text-slate-500">Đã dùng: {quota.used}</span>
-            </div>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200">
-              <div
-                className="h-full bg-emerald-600 transition-all"
-                style={{
-                  width: `${Math.min(100, (quota.remaining / Math.max(1, quota.total)) * 100)}%`,
-                }}
-              />
-            </div>
-          </div>
+        {/* Hero */}
+        <div className="mb-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+          <span className="inline-block rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
+            Cổng tra cứu biểu thuế &amp; mã HS
+          </span>
+          <h2 className="mt-2 text-2xl font-bold tracking-tight text-slate-900">
+            Tra cứu mã HS &amp; Biểu thuế Xuất Nhập Khẩu
+          </h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Tìm kiếm nhanh theo mã HS hoặc tên hàng hóa giữa Việt Nam và Trung Quốc.
+          </p>
         </div>
 
         {/* Search form */}
@@ -268,10 +227,10 @@ export default function TaxLookupWorkspace() {
           </div>
         </form>
 
-        {/* Error / Quota Alert */}
+        {/* Error / Access Alert */}
         {errorMsg && (
           <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-            <p className="font-semibold">Thông báo hạn mức / tra cứu</p>
+            <p className="font-semibold">Thông báo tra cứu</p>
             <p className="mt-1">{errorMsg}</p>
           </div>
         )}
@@ -289,7 +248,7 @@ export default function TaxLookupWorkspace() {
           {!loading && results.length === 0 && !errorMsg && (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
               Chưa có mã HS phù hợp với từ khóa hiện tại. Bạn có thể thử xóa bộ lọc tìm kiếm hoặc
-              thêm dữ liệu ở trang Admin CMS (Chặng C).
+              thêm dữ liệu ở trang Admin CMS.
             </div>
           )}
 
