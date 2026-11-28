@@ -72,7 +72,13 @@ export async function POST(req: NextRequest) {
         });
 
         const ftaMap = extractFtaMap(d);
-        if (d.nkTtRate || d.nkMfnRate || d.vatRate || d.specialTaxRate || Object.keys(ftaMap).length > 0) {
+        if (
+          d.nkTtRate ||
+          d.nkMfnRate ||
+          d.vatRate ||
+          d.specialTaxRate ||
+          Object.keys(ftaMap).length > 0
+        ) {
           const existingImport = await prisma.taxRate.findFirst({
             where: { hsCodeId: hsRecord.id, direction: Direction.IMPORT },
           });
@@ -82,8 +88,6 @@ export async function POST(req: NextRequest) {
             ftaRates: Object.keys(ftaMap).length > 0 ? ftaMap : undefined,
             vatRate: d.vatRate || null,
             specialTax: d.specialTaxRate || null,
-            policyNote: d.hsPolicy || null,
-            legalBasis: d.nkMfnDoc || d.nkTtDoc || d.vatDoc || null,
           };
           if (existingImport) {
             await prisma.taxRate.update({ where: { id: existingImport.id }, data: importPayload });
@@ -101,8 +105,6 @@ export async function POST(req: NextRequest) {
             exportRate: d.exportRate || null,
             vatRate: d.vatRate || null,
             specialTax: d.envTaxRate || null,
-            policyNote: d.hsPolicy || null,
-            legalBasis: d.exportDoc || null,
           };
           if (existingExport) {
             await prisma.taxRate.update({ where: { id: existingExport.id }, data: exportPayload });

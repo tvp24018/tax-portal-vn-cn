@@ -38,7 +38,6 @@ export async function POST(req: NextRequest) {
     if (descriptionEn) templateData.descriptionEn = descriptionEn;
     if (unit) templateData.unitVi = unit;
 
-    // Đảm bảo Country tồn tại
     await prisma.country.upsert({
       where: { code: countryCode },
       update: {},
@@ -70,7 +69,6 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Đồng bộ bản ghi TaxRate cho IMPORT & EXPORT nếu có số liệu trong templateData
     const ftaMap = extractFtaMap(templateData);
     const hasImportInfo =
       templateData.nkTtRate ||
@@ -89,9 +87,6 @@ export async function POST(req: NextRequest) {
         ftaRates: Object.keys(ftaMap).length > 0 ? ftaMap : undefined,
         vatRate: templateData.vatRate || null,
         specialTax: templateData.specialTaxRate || null,
-        policyNote: templateData.hsPolicy || null,
-        legalBasis:
-          templateData.nkMfnDoc || templateData.nkTtDoc || templateData.vatDoc || null,
       };
       if (existingImport) {
         await prisma.taxRate.update({ where: { id: existingImport.id }, data: importPayload });
@@ -116,8 +111,6 @@ export async function POST(req: NextRequest) {
         exportRate: templateData.exportRate || null,
         vatRate: templateData.vatRate || null,
         specialTax: templateData.envTaxRate || null,
-        policyNote: templateData.hsPolicy || null,
-        legalBasis: templateData.exportDoc || null,
       };
       if (existingExport) {
         await prisma.taxRate.update({ where: { id: existingExport.id }, data: exportPayload });
