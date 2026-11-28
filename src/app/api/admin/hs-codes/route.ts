@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
-import { Direction, Role } from '@prisma/client';
-import { cleanCellValue, extractFtaMap, normalizeHsCode } from '@/lib/hs-template';
+import { Role } from '@prisma/client';
+import { cleanCellValue, normalizeHsCode } from '@/lib/hs-template';
 
 export async function POST(req: NextRequest) {
   try {
@@ -68,56 +68,6 @@ export async function POST(req: NextRequest) {
         templateData,
       },
     });
-
-    const ftaMap = extractFtaMap(templateData);
-    const hasImportInfo =
-      templateData.nkTtRate ||
-      templateData.nkMfnRate ||
-      templateData.vatRate ||
-      templateData.specialTaxRate ||
-      Object.keys(ftaMap).length > 0;
-
-    if (hasImportInfo) {
-      const existingImport = await prisma.taxRate.findFirst({
-        where: { hsCodeId: hsRecord.id, direction: Direction.IMPORT },
-      });
-      const importPayload = {
-        direction: Direction.IMPORT,
-        mfnRate: templateData.nkMfnRate || null,
-        ftaRates: Object.keys(ftaMap).length > 0 ? ftaMap : undefined,
-        vatRate: templateData.vatRate || null,
-        specialTax: templateData.specialTaxRate || null,
-      };
-      if (existingImport) {
-        await prisma.taxRate.update({ where: { id: existingImport.id }, data: importPayload });
-      } else {
-        await prisma.taxRate.create({ data: { hsCodeId: hsRecord.id, ...importPayload } });
-      }
-    }
-
-    const hasExportInfo =
-      templateData.exportRate ||
-      templateData.xkCptppRate ||
-      templateData.xkEvRate ||
-      templateData.xkUkvRate ||
-      templateData.envTaxRate;
-
-    if (hasExportInfo) {
-      const existingExport = await prisma.taxRate.findFirst({
-        where: { hsCodeId: hsRecord.id, direction: Direction.EXPORT },
-      });
-      const exportPayload = {
-        direction: Direction.EXPORT,
-        exportRate: templateData.exportRate || null,
-        vatRate: templateData.vatRate || null,
-        specialTax: templateData.envTaxRate || null,
-      };
-      if (existingExport) {
-        await prisma.taxRate.update({ where: { id: existingExport.id }, data: exportPayload });
-      } else {
-        await prisma.taxRate.create({ data: { hsCodeId: hsRecord.id, ...exportPayload } });
-      }
-    }
 
     return NextResponse.json({ ok: true, id: hsRecord.id, hsCode: hsRecord });
   } catch (err) {
