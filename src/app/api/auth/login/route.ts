@@ -2,16 +2,36 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { evaluateLoginAccess } from '@/lib/auth-guards';
 import { isValidEmail, normalizeEmail } from '@/lib/email-validator';
+import { LEGACY_SESSION_COOKIE_NAME, SESSION_COOKIE_NAME, hashToken } from '@/lib/auth';
 import crypto from 'crypto';
 
-function signSessionToken(payload: Record<string, unknown>, secret: string): string {
-  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
-  return `${encoded}.${sig}`;
+function getLoginSecret(): string {
+  return (
+    process.env.SESSION_SECRET ||
+    process.env.AUTH_SECRET ||
+    process.env.NEXTAUTH_SECRET ||
+    process.env.DATABASE_URL ||
+    'dev-secret-change-me'
+  );
 }
 
-function hashToken(raw: string): string {
-  return crypto.createHash('sha256').update(raw).digest('hex');
+function signSessionToken(
+  payload: {
+    userId: string;
+    email: string;
+    role: string;
+    sessionId: string;
+  },
+  secret: string,
+  ttlSeconds = 60 * 60 * 24 * 7
+): string {
+  const fullPayload = {
+    ...payload,
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
 }
 
 export async function POST(req: NextRequest) {
@@ -82,8 +102,18 @@ export async function POST(req: NextRequest) {
       lastActiveAt: s.lastSeenAt,
     }));
 
-    const currentRawToken = crypto.randomBytes(24).toString('hex');
-    const currentTokenHash = hashToken(currentRawToken);
+    const sessionId = crypto.randomUUID();
+    const secret = getLoginSecret();
+    const cookieValue = signSessionToken(
+      {
+        userId: user.id,
+        email: user.email,
+        role: String(user.role),
+        sessionId,
+      },
+      secret
+    );
+    const cookieTokenHash = hashToken(cookieValue);
 
     const guard = evaluateLoginAccess(
       {
@@ -94,7 +124,7 @@ export async function POST(req: NextRequest) {
         maxDevices: user.maxDevices,
       },
       activeSessions.length,
-      currentTokenHash,
+      cookieTokenHash,
       activeSessions.map((s) => s.deviceId),
       {
         evictOldestOnOverflow: false,
@@ -106,26 +136,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: guard.error }, { status: 403 });
     }
 
-    const createdSession = await prisma.userSession.create({
+    await prisma.userSession.create({
       data: {
+        id: sessionId,
         userId: user.id,
-        tokenHash: currentTokenHash,
+        tokenHash: cookieTokenHash,
         userAgent: req.headers.get('user-agent') || 'unknown',
         lastSeenAt: new Date(),
       },
     });
-
-    const secret = process.env.SESSION_SECRET || 'dev-fallback-secret-change-me';
-    const cookieValue = signSessionToken(
-      {
-        userId: user.id,
-        email: user.email,
-        role: user.role,
-        sessionId: createdSession.id,
-        rawToken: currentRawToken,
-      },
-      secret
-    );
 
     const res = NextResponse.json({
       ok: true,
@@ -140,12 +159,16 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    res.cookies.set('tax_portal_session', cookieValue, {
+    const cookieOptions = {
       httpOnly: true,
-      sameSite: 'lax',
+      sameSite: 'lax' as const,
+      secure: process.env.NODE_ENV === 'production',
       path: '/',
       maxAge: 60 * 60 * 24 * 7,
-    });
+    };
+
+    res.cookies.set(SESSION_COOKIE_NAME, cookieValue, cookieOptions);
+    res.cookies.set(LEGACY_SESSION_COOKIE_NAME, cookieValue, cookieOptions);
 
     return res;
   } catch (err) {
