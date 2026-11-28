@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
 
     const currentUser = await getCurrentUser();
 
-    // Trường hợp 1: Đã đăng nhập — kiểm tra trạng thái, ngày hết hạn và thị trường được cấp quyền
+    // Trường hợp 1: Đã đăng nhập — kiểm tra trạng thái, ngày hết hạn và quyền thị trường
     if (currentUser) {
       if (currentUser.status !== UserStatus.ACTIVE) {
         return NextResponse.json(
@@ -75,7 +75,7 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Trường hợp 2: Khách chưa đăng nhập — cho phép tra cứu VN và CN theo ngày hiệu lực/hạn tài khoản
+    // Trường hợp 2: Khách chưa đăng nhập
     const allowedCountries = ['VN', 'CN'];
     if (!allowedCountries.includes(countryCode)) {
       return NextResponse.json(

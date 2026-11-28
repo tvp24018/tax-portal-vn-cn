@@ -94,6 +94,7 @@ model HsCode {
   taxRates      TaxRate[]
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
+templateData  Json?
 
   @@unique([countryCode, hsCode])
   @@index([hsCode])
@@ -118,3 +119,4 @@ model TaxRate {
 
   @@index([hsCodeId, direction])
 }
+

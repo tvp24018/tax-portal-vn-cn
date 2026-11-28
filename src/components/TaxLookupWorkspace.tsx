@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useCallback } from 'react';
+import { HS_TEMPLATE_COLUMNS } from '@/lib/hs-template';
 
 interface TaxRateItem {
   id: string;
@@ -22,6 +23,7 @@ interface HsCodeResult {
   descriptionVi: string;
   descriptionEn: string | null;
   unit: string | null;
+  templateData?: Record<string, string> | null;
   country: {
     code: string;
     nameVi: string;
@@ -32,8 +34,9 @@ interface HsCodeResult {
 }
 
 function formatRate(val: string | number | null | undefined): string {
-  if (val === null || val === undefined || val === '') return '—';
-  return `${val}%`;
+  if (val === null || val === undefined || String(val).trim() === '') return '—';
+  const s = String(val).trim();
+  return s.endsWith('%') ? s : `${s}%`;
 }
 
 export default function TaxLookupWorkspace() {
@@ -43,6 +46,7 @@ export default function TaxLookupWorkspace() {
   const [results, setResults] = useState<HsCodeResult[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const runLookup = useCallback(
     async (opts?: { country?: 'VN' | 'CN'; direction?: 'IMPORT' | 'EXPORT'; q?: string }) => {
@@ -70,7 +74,19 @@ export default function TaxLookupWorkspace() {
           return;
         }
 
-        setResults(json.data || []);
+        const dataList: HsCodeResult[] = json.data || [];
+        setResults(dataList);
+
+        // Nếu tra đúng mã HS Code (khớp chính xác), tự mở rộng bảng chi tiết template
+        const normalizedQ = targetQuery.trim().toLowerCase();
+        if (normalizedQ) {
+          const exactMatch = dataList.find(
+            (d) => d.hsCode.trim().toLowerCase() === normalizedQ
+          );
+          if (exactMatch) {
+            setExpandedId(exactMatch.id);
+          }
+        }
       } catch {
         setErrorMsg('Lỗi kết nối tới máy chủ tra cứu.');
       } finally {
@@ -92,7 +108,6 @@ export default function TaxLookupWorkspace() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Header */}
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
           <div className="flex items-center gap-3">
@@ -123,9 +138,7 @@ export default function TaxLookupWorkspace() {
         </div>
       </header>
 
-      {/* Main content */}
       <main className="mx-auto max-w-6xl px-4 py-8">
-        {/* Hero */}
         <div className="mb-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
           <span className="inline-block rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
             Cổng tra cứu biểu thuế &amp; mã HS
@@ -138,7 +151,6 @@ export default function TaxLookupWorkspace() {
           </p>
         </div>
 
-        {/* Search form */}
         <form
           onSubmit={handleSubmit}
           className="mb-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
@@ -188,7 +200,7 @@ export default function TaxLookupWorkspace() {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Ví dụ: 09012110, cà phê, sầu riêng..."
+                placeholder="Ví dụ: 01012100, 09012110, cà phê..."
                 className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm focus:border-emerald-600 focus:outline-none"
               />
             </div>
@@ -203,31 +215,8 @@ export default function TaxLookupWorkspace() {
               </button>
             </div>
           </div>
-
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>Gợi ý nhanh:</span>
-            {[
-              { label: '09012110 (Cà phê)', q: '09012110', c: 'VN' as const },
-              { label: '08106000 (Sầu riêng)', q: '08106000', c: 'VN' as const },
-              { label: 'Tất cả mã VN', q: '', c: 'VN' as const },
-            ].map((chip) => (
-              <button
-                key={chip.label}
-                type="button"
-                onClick={() => {
-                  setCountry(chip.c);
-                  setQuery(chip.q);
-                  runLookup({ country: chip.c, q: chip.q });
-                }}
-                className="rounded-md bg-slate-100 px-2.5 py-1 text-slate-700 hover:bg-slate-200"
-              >
-                {chip.label}
-              </button>
-            ))}
-          </div>
         </form>
 
-        {/* Error / Access Alert */}
         {errorMsg && (
           <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
             <p className="font-semibold">Thông báo tra cứu</p>
@@ -235,7 +224,6 @@ export default function TaxLookupWorkspace() {
           </div>
         )}
 
-        {/* Results */}
         <div className="space-y-4">
           <div className="flex items-center justify-between text-sm text-slate-600">
             <span>
@@ -247,13 +235,19 @@ export default function TaxLookupWorkspace() {
 
           {!loading && results.length === 0 && !errorMsg && (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
-              Chưa có mã HS phù hợp với từ khóa hiện tại. Bạn có thể thử xóa bộ lọc tìm kiếm hoặc
-              thêm dữ liệu ở trang Admin CMS.
+              Chưa có mã HS phù hợp với từ khóa hiện tại.
             </div>
           )}
 
           {results.map((item) => {
             const rate = item.taxRates[0];
+            const tpl = item.templateData || {};
+            const isExpanded = expandedId === item.id;
+
+            const nonEmptyTemplateCols = HS_TEMPLATE_COLUMNS.filter(
+              (col) => String(tpl[col.key] ?? '').trim() !== ''
+            );
+
             return (
               <div
                 key={item.id}
@@ -261,90 +255,127 @@ export default function TaxLookupWorkspace() {
               >
                 <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="rounded-md bg-emerald-100 px-2.5 py-1 font-mono text-sm font-bold text-emerald-800">
                         {item.hsCode}
                       </span>
                       <span className="text-xs font-medium text-slate-500">
-                        {item.country.nameVi} ({item.country.code}) · ĐVT: {item.unit || '—'}
+                        {item.country.nameVi} ({item.country.code}) · ĐVT:{' '}
+                        {tpl.unitVi || item.unit || '—'}
+                        {tpl.unitEn ? ` (${tpl.unitEn})` : ''}
                       </span>
                     </div>
                     <h3 className="mt-2 text-base font-semibold text-slate-900">
-                      {item.descriptionVi}
+                      {tpl.descriptionVi || item.descriptionVi}
                     </h3>
-                    {item.descriptionEn && (
-                      <p className="text-xs text-slate-500">{item.descriptionEn}</p>
+                    {(tpl.descriptionEn || item.descriptionEn) && (
+                      <p className="text-xs text-slate-500">
+                        {tpl.descriptionEn || item.descriptionEn}
+                      </p>
                     )}
                   </div>
+
+                  {nonEmptyTemplateCols.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(isExpanded ? null : item.id)}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {isExpanded
+                        ? 'Thu gọn chi tiết template'
+                        : `Xem chi tiết template (${nonEmptyTemplateCols.length} trường)`}
+                    </button>
+                  )}
                 </div>
 
-                {rate ? (
-                  <div className="mt-4 space-y-3">
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                      <div className="rounded-xl bg-slate-50 p-3">
-                        <div className="text-xs text-slate-500">Thuế XK</div>
-                        <div className="mt-0.5 text-base font-bold text-slate-900">
-                          {formatRate(rate.exportRate)}
-                        </div>
+                <div className="mt-4 space-y-3">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <div className="text-xs text-slate-500">NK TT / Thuế XK</div>
+                      <div className="mt-0.5 text-base font-bold text-slate-900">
+                        {direction === 'IMPORT'
+                          ? formatRate(tpl.nkTtRate ?? rate?.mfnRate)
+                          : formatRate(tpl.exportRate ?? rate?.exportRate)}
                       </div>
-                      <div className="rounded-xl bg-slate-50 p-3">
-                        <div className="text-xs text-slate-500">Thuế MFN</div>
-                        <div className="mt-0.5 text-base font-bold text-slate-900">
-                          {formatRate(rate.mfnRate)}
+                      {(tpl.nkTtDoc || tpl.exportDoc) && (
+                        <div className="mt-1 text-[11px] text-slate-500">
+                          VB: {tpl.nkTtDoc || tpl.exportDoc}
                         </div>
-                      </div>
-                      <div className="rounded-xl bg-slate-50 p-3">
-                        <div className="text-xs text-slate-500">VAT</div>
-                        <div className="mt-0.5 text-base font-bold text-slate-900">
-                          {formatRate(rate.vatRate)}
-                        </div>
-                      </div>
-                      <div className="rounded-xl bg-slate-50 p-3">
-                        <div className="text-xs text-slate-500">Thuế đặc thù</div>
-                        <div className="mt-0.5 text-base font-bold text-slate-900">
-                          {formatRate(rate.specialTax)}
-                        </div>
-                      </div>
+                      )}
                     </div>
 
-                    {rate.ftaRates && Object.keys(rate.ftaRates).length > 0 && (
-                      <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-                        <div className="mb-1.5 text-xs font-semibold text-slate-700">
-                          Biểu thuế ưu đãi đặc biệt (FTA)
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {Object.entries(rate.ftaRates).map(([ftaKey, ftaVal]) => (
-                            <span
-                              key={ftaKey}
-                              className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-800"
-                            >
-                              {ftaKey}: <strong>{formatRate(ftaVal)}</strong>
-                            </span>
-                          ))}
-                        </div>
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <div className="text-xs text-slate-500">NK ưu đãi</div>
+                      <div className="mt-0.5 text-base font-bold text-slate-900">
+                        {formatRate(tpl.nkMfnRate ?? rate?.mfnRate)}
                       </div>
-                    )}
+                      {tpl.nkMfnDoc && (
+                        <div className="mt-1 text-[11px] text-slate-500">
+                          VB: {tpl.nkMfnDoc} {tpl.nkMfnEffective ? `(${tpl.nkMfnEffective})` : ''}
+                        </div>
+                      )}
+                    </div>
 
-                    {(rate.policyNote || rate.legalBasis) && (
-                      <div className="text-xs text-slate-600">
-                        {rate.policyNote && (
-                          <p>
-                            <strong>Chính sách / Lưu ý:</strong> {rate.policyNote}
-                          </p>
-                        )}
-                        {rate.legalBasis && (
-                          <p className="mt-0.5 text-slate-500">
-                            <strong>Căn cứ pháp lý:</strong> {rate.legalBasis}
-                          </p>
-                        )}
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <div className="text-xs text-slate-500">VAT</div>
+                      <div className="mt-0.5 text-base font-bold text-slate-900">
+                        {formatRate(tpl.vatRate ?? rate?.vatRate)}
                       </div>
-                    )}
+                      {(tpl.vatDoc || tpl.vatReduction) && (
+                        <div className="mt-1 text-[11px] text-slate-500">
+                          {tpl.vatDoc ? `VB: ${tpl.vatDoc}` : ''}{' '}
+                          {tpl.vatReduction ? `· Giảm: ${tpl.vatReduction}` : ''}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <div className="text-xs text-slate-500">TTĐB / Thuế đặc thù</div>
+                      <div className="mt-0.5 text-base font-bold text-slate-900">
+                        {formatRate(tpl.specialTaxRate ?? rate?.specialTax)}
+                      </div>
+                      {tpl.specialTaxDoc && (
+                        <div className="mt-1 text-[11px] text-slate-500">
+                          VB: {tpl.specialTaxDoc}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                ) : (
-                  <p className="mt-3 text-xs text-slate-500">
-                    Chưa có cấu hình thuế suất cho chiều {direction}.
-                  </p>
-                )}
+
+                  {/* Chính sách mặt hàng theo mã HS */}
+                  {(tpl.hsPolicy || rate?.policyNote) && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs text-slate-800">
+                      <strong className="text-amber-900">Chính sách mặt hàng theo mã HS: </strong>
+                      {tpl.hsPolicy || rate?.policyNote}
+                    </div>
+                  )}
+
+                  {/* Chi tiết đầy đủ các cột theo file template 107 cột */}
+                  {isExpanded && nonEmptyTemplateCols.length > 0 && (
+                    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-50/40">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-200 bg-slate-100 text-slate-700">
+                          <tr>
+                            <th className="px-3 py-2 font-semibold w-20">Cột (Dòng 1)</th>
+                            <th className="px-3 py-2 font-semibold w-56">Tiêu đề (Dòng 2)</th>
+                            <th className="px-3 py-2 font-semibold">Nội dung</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {nonEmptyTemplateCols.map((col) => (
+                            <tr key={col.colIndex}>
+                              <td className="px-3 py-2 font-mono text-slate-500">{col.colIndex}</td>
+                              <td className="px-3 py-2 font-medium text-slate-700">{col.header}</td>
+                              <td className="px-3 py-2 whitespace-pre-wrap text-slate-900">
+                                {tpl[col.key]}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               </div>
             );
           })}

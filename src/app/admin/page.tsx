@@ -2,8 +2,9 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { isValidEmail } from '@/lib/email-validator';
+import AdminHsTemplateManager from '@/components/AdminHsTemplateManager';
 
-type AdminTab = 'dashboard' | 'members' | 'home_members';
+type AdminTab = 'dashboard' | 'hs_template' | 'members' | 'home_members';
 type HomeStatusFilter = 'ALL' | 'PENDING' | 'ACTIVE' | 'SUSPENDED';
 
 interface UserRecord {
@@ -14,8 +15,6 @@ interface UserRecord {
   status: 'PENDING' | 'ACTIVE' | 'EXPIRED' | 'SUSPENDED' | string;
   validUntil?: string | null;
   maxDevices?: number | null;
-  quotaTotal?: number | null;
-  quotaUsed?: number | null;
   createdAt?: string;
 }
 
@@ -25,6 +24,13 @@ interface SessionUser {
   fullName?: string | null;
   role: string;
   status: string;
+}
+
+function formatDateDisplay(iso?: string | null): string {
+  if (!iso) return 'Không giới hạn';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('vi-VN');
 }
 
 export default function AdminPortalPage() {
@@ -277,12 +283,10 @@ export default function AdminPortalPage() {
     const members = users.filter((u) => u.role === 'USER_L2');
     const pendingAll = users.filter((u) => u.status === 'PENDING').length;
     const activeAll = users.filter((u) => u.status === 'ACTIVE').length;
-    const inactiveAll = users.length - activeAll;
     return {
       totalAll: users.length,
       pendingAll,
       activeAll,
-      inactiveAll,
       adminCount: admins.length,
       memberCount: members.length,
     };
@@ -305,8 +309,7 @@ export default function AdminPortalPage() {
     return [...filtered].sort((a, b) => {
       const aPending = a.status === 'PENDING' ? 0 : 1;
       const bPending = b.status === 'PENDING' ? 0 : 1;
-      if (aPending !== bPending) return aPending - bPending;
-      return 0;
+      return aPending - bPending;
     });
   }, [users, homeSearch, homeStatusFilter]);
 
@@ -399,7 +402,12 @@ export default function AdminPortalPage() {
 
   const navItems: { id: AdminTab; label: string; desc: string; badge?: number }[] = [
     { id: 'dashboard', label: 'Dashboard', desc: 'Tổng quan & chỉ số' },
-    { id: 'members', label: 'Quản trị thành viên', desc: 'Tài khoản & phân quyền' },
+    {
+      id: 'hs_template',
+      label: 'HS Code & Template',
+      desc: 'Cập nhật & import 107 cột',
+    },
+    { id: 'members', label: 'Quản trị thành viên', desc: 'Tài khoản & ngày hết hạn' },
     {
       id: 'home_members',
       label: 'Quản trị trang chủ thành viên',
@@ -469,7 +477,13 @@ export default function AdminPortalPage() {
           </nav>
         </div>
 
-        <div className="p-3 border-t border-slate-200">
+        <div className="p-3 border-t border-slate-200 space-y-1.5">
+          <a
+            href="/"
+            className="block w-full text-center rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Xem trang chủ tra cứu
+          </a>
           <button
             type="button"
             onClick={() => {
@@ -551,6 +565,7 @@ export default function AdminPortalPage() {
                       <th className="py-2.5 pr-4">Họ tên</th>
                       <th className="py-2.5 pr-4">Vai trò</th>
                       <th className="py-2.5 pr-4">Trạng thái</th>
+                      <th className="py-2.5 pr-4">Hết hạn</th>
                       <th className="py-2.5">Thiết bị tối đa</th>
                     </tr>
                   </thead>
@@ -561,6 +576,9 @@ export default function AdminPortalPage() {
                         <td className="py-2.5 pr-4 text-slate-600">{u.fullName || '—'}</td>
                         <td className="py-2.5 pr-4 text-slate-700">{u.role}</td>
                         <td className="py-2.5 pr-4">{renderStatusBadge(u.status)}</td>
+                        <td className="py-2.5 pr-4 text-slate-700">
+                          {formatDateDisplay(u.validUntil)}
+                        </td>
                         <td className="py-2.5 text-slate-700">{u.maxDevices ?? 1}</td>
                       </tr>
                     ))}
@@ -570,6 +588,8 @@ export default function AdminPortalPage() {
             </div>
           </section>
         )}
+
+        {activeTab === 'hs_template' && <AdminHsTemplateManager />}
 
         {activeTab === 'members' && (
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -693,6 +713,7 @@ export default function AdminPortalPage() {
                   <tr className="border-b border-slate-200 text-xs text-slate-500">
                     <th className="py-2.5 pr-3">Tài khoản</th>
                     <th className="py-2.5 pr-3">Role</th>
+                    <th className="py-2.5 pr-3">Hết hạn</th>
                     <th className="py-2.5 pr-3">Thiết bị</th>
                     <th className="py-2.5 pr-3">Trạng thái</th>
                     <th className="py-2.5 text-right">Thao tác</th>
@@ -706,6 +727,9 @@ export default function AdminPortalPage() {
                         <div className="text-xs text-slate-500">{u.fullName || 'Chưa đặt tên'}</div>
                       </td>
                       <td className="py-2.5 pr-3 text-xs font-medium text-slate-700">{u.role}</td>
+                      <td className="py-2.5 pr-3 text-xs text-slate-700">
+                        {formatDateDisplay(u.validUntil)}
+                      </td>
                       <td className="py-2.5 pr-3 text-xs text-slate-700">{u.maxDevices ?? 1}</td>
                       <td className="py-2.5 pr-3">{renderStatusBadge(u.status)}</td>
                       <td className="py-2.5 text-right">
@@ -730,7 +754,7 @@ export default function AdminPortalPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Phê duyệt & thông báo thành viên đăng ký trang chủ
+                  Phê duyệt &amp; thông báo thành viên đăng ký trang chủ
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Hồ sơ chờ duyệt (PENDING) được ưu tiên hiển thị lên đầu để kiểm tra và kích hoạt.
@@ -771,6 +795,7 @@ export default function AdminPortalPage() {
                   <tr className="border-b border-slate-200 text-xs text-slate-500">
                     <th className="py-2.5 pr-4">Email</th>
                     <th className="py-2.5 pr-4">Họ tên</th>
+                    <th className="py-2.5 pr-4">Hết hạn</th>
                     <th className="py-2.5 pr-4">Trạng thái</th>
                     <th className="py-2.5 text-right">Hành động</th>
                   </tr>
@@ -783,6 +808,9 @@ export default function AdminPortalPage() {
                     >
                       <td className="py-2.5 pr-4 font-medium text-slate-900">{u.email}</td>
                       <td className="py-2.5 pr-4 text-slate-600">{u.fullName || '—'}</td>
+                      <td className="py-2.5 pr-4 text-slate-700">
+                        {formatDateDisplay(u.validUntil)}
+                      </td>
                       <td className="py-2.5 pr-4">{renderStatusBadge(u.status)}</td>
                       <td className="py-2.5 text-right">
                         <button
@@ -798,7 +826,7 @@ export default function AdminPortalPage() {
                   ))}
                   {homeMembers.length === 0 && (
                     <tr>
-                      <td colSpan={4} className="py-6 text-center text-sm text-slate-500">
+                      <td colSpan={5} className="py-6 text-center text-sm text-slate-500">
                         Không có hồ sơ nào khớp với bộ lọc hiện tại.
                       </td>
                     </tr>
