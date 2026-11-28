@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
-import { Direction, Role } from '@prisma/client';
-import { cleanCellValue, extractFtaMap, parseTemplateRowsFromBuffer } from '@/lib/hs-template';
+import { Role } from '@prisma/client';
+import { cleanCellValue, parseTemplateRowsFromBuffer } from '@/lib/hs-template';
 
 export async function POST(req: NextRequest) {
   try {
@@ -16,7 +16,10 @@ export async function POST(req: NextRequest) {
     const countryCode = cleanCellValue(formData.get('countryCode') || 'VN').toUpperCase();
 
     if (!file) {
-      return NextResponse.json({ error: 'Vui lòng chọn file mẫu (.xlsx hoặc .csv).' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Vui lòng chọn file mẫu (.xlsx hoặc .csv).' },
+        { status: 400 }
+      );
     }
 
     const arrayBuffer = await file.arrayBuffer();
@@ -51,7 +54,7 @@ export async function POST(req: NextRequest) {
         const descriptionEn = d.descriptionEn || null;
         const unit = d.unitVi || d.unitEn || null;
 
-        const hsRecord = await prisma.hsCode.upsert({
+        await prisma.hsCode.upsert({
           where: {
             countryCode_hsCode: { countryCode, hsCode },
           },
@@ -70,48 +73,6 @@ export async function POST(req: NextRequest) {
             templateData: d,
           },
         });
-
-        const ftaMap = extractFtaMap(d);
-        if (
-          d.nkTtRate ||
-          d.nkMfnRate ||
-          d.vatRate ||
-          d.specialTaxRate ||
-          Object.keys(ftaMap).length > 0
-        ) {
-          const existingImport = await prisma.taxRate.findFirst({
-            where: { hsCodeId: hsRecord.id, direction: Direction.IMPORT },
-          });
-          const importPayload = {
-            direction: Direction.IMPORT,
-            mfnRate: d.nkMfnRate || null,
-            ftaRates: Object.keys(ftaMap).length > 0 ? ftaMap : undefined,
-            vatRate: d.vatRate || null,
-            specialTax: d.specialTaxRate || null,
-          };
-          if (existingImport) {
-            await prisma.taxRate.update({ where: { id: existingImport.id }, data: importPayload });
-          } else {
-            await prisma.taxRate.create({ data: { hsCodeId: hsRecord.id, ...importPayload } });
-          }
-        }
-
-        if (d.exportRate || d.xkCptppRate || d.xkEvRate || d.xkUkvRate || d.envTaxRate) {
-          const existingExport = await prisma.taxRate.findFirst({
-            where: { hsCodeId: hsRecord.id, direction: Direction.EXPORT },
-          });
-          const exportPayload = {
-            direction: Direction.EXPORT,
-            exportRate: d.exportRate || null,
-            vatRate: d.vatRate || null,
-            specialTax: d.envTaxRate || null,
-          };
-          if (existingExport) {
-            await prisma.taxRate.update({ where: { id: existingExport.id }, data: exportPayload });
-          } else {
-            await prisma.taxRate.create({ data: { hsCodeId: hsRecord.id, ...exportPayload } });
-          }
-        }
 
         successCount++;
       } catch (rowErr) {
