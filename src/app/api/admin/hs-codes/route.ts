@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
         descriptionEn,
         unit,
         templateData,
-      },
+      } as never,
       create: {
         countryCode,
         hsCode,
@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
         descriptionEn,
         unit,
         templateData,
-      },
+      } as never,
     });
 
     return NextResponse.json({ ok: true, id: hsRecord.id, hsCode: hsRecord });

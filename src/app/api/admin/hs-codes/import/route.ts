@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
             descriptionEn,
             unit,
             templateData: d,
-          },
+          } as never,
           create: {
             countryCode,
             hsCode,
@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
             descriptionEn,
             unit,
             templateData: d,
-          },
+          } as never,
         });
 
         successCount++;
