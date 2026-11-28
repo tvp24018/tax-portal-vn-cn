@@ -13,7 +13,7 @@ export interface SessionPayload {
   exp: number;
 }
 
-function getSecret(): string {
+export function getSessionSecret(): string {
   return (
     process.env.SESSION_SECRET ||
     process.env.AUTH_SECRET ||
@@ -37,7 +37,7 @@ export function signSessionToken(
   };
   const encodedPayload = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
   const signature = crypto
-    .createHmac('sha256', getSecret())
+    .createHmac('sha256', getSessionSecret())
     .update(encodedPayload)
     .digest('base64url');
   return `${encodedPayload}.${signature}`;
@@ -50,7 +50,7 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
 
   const [encodedPayload, signature] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', getSecret())
+    .createHmac('sha256', getSessionSecret())
     .update(encodedPayload)
     .digest('base64url');
 
@@ -89,31 +89,16 @@ async function readSessionCookieToken(): Promise<string | undefined> {
 export async function registerDeviceSession(
   userId: string,
   role: Role,
-  maxDevices: number,
+  _maxDevices: number,
   userAgent?: string | null
 ): Promise<{ token: string; revokedCount: number }> {
   const sessionId = crypto.randomUUID();
   const token = signSessionToken({ userId, sessionId, role });
   const tokenHash = hashToken(token);
 
-  let revokedCount = 0;
-
-  if (role !== Role.SUPER_ADMIN) {
-    const limit = Math.max(1, maxDevices || 1);
-    const existingSessions = await prisma.userSession.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    if (existingSessions.length >= limit) {
-      const toRemoveCount = existingSessions.length - limit + 1;
-      const toRemove = existingSessions.slice(0, toRemoveCount);
-      revokedCount = toRemove.length;
-      await prisma.userSession.deleteMany({
-        where: { id: { in: toRemove.map((s) => s.id) } },
-      });
-    }
-  }
+  const deleted = await prisma.userSession.deleteMany({
+    where: { userId },
+  });
 
   await prisma.userSession.create({
     data: {
@@ -121,10 +106,11 @@ export async function registerDeviceSession(
       userId,
       tokenHash,
       userAgent: userAgent ? userAgent.slice(0, 255) : null,
+      lastSeenAt: new Date(),
     },
   });
 
-  return { token, revokedCount };
+  return { token, revokedCount: deleted.count };
 }
 
 export async function revokeCurrentDeviceSession(): Promise<void> {

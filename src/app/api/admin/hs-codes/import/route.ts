@@ -4,6 +4,12 @@ import { getCurrentUser } from '@/lib/auth';
 import { Role, UserStatus } from '@prisma/client';
 import { cleanCellValue, parseTemplateRowsFromBuffer } from '@/lib/hs-template';
 
+function normalizeEightDigitHsCode(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/\D+/g, '')
+    .trim();
+}
+
 export async function POST(req: NextRequest) {
   try {
     const actor = await getCurrentUser();
@@ -50,28 +56,70 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    const candidateCodes = Array.from(
+      new Set(
+        parsed.rows
+          .map((r) => normalizeEightDigitHsCode(r.data.hsCode))
+          .filter((code) => /^\d{8}$/.test(code))
+      )
+    );
+
+    const existingRecords = candidateCodes.length
+      ? await prisma.hsCode.findMany({
+          where: {
+            countryCode,
+            hsCode: { in: candidateCodes },
+          },
+          select: { hsCode: true },
+        })
+      : [];
+
+    const existingSet = new Set(existingRecords.map((r) => r.hsCode));
+    const seenInBatchSet = new Set<string>();
+
     let successCount = 0;
+    const duplicateRows: Array<{ row: number; hsCode: string; message: string }> = [];
     const errors: Array<{ row: number; hsCode?: string; message: string }> = [];
 
     for (const item of parsed.rows) {
+      const rowNum = item.rowNumber;
+      const hsCode = normalizeEightDigitHsCode(item.data.hsCode);
+
+      if (!/^\d{8}$/.test(hsCode)) {
+        errors.push({
+          row: rowNum,
+          hsCode: String(item.data.hsCode || ''),
+          message: `Dòng ${rowNum}: Mã HS "${item.data.hsCode || ''}" không phải mã HS 8 chữ số hợp lệ.`,
+        });
+        continue;
+      }
+
+      if (existingSet.has(hsCode) || seenInBatchSet.has(hsCode)) {
+        const msg = `Dòng ${rowNum} đã tồn tại trên hệ thống nên cả hàng đó không được cập nhật. Nhờ người cập nhật kiểm tra lại.`;
+        duplicateRows.push({
+          row: rowNum,
+          hsCode,
+          message: msg,
+        });
+        errors.push({
+          row: rowNum,
+          hsCode,
+          message: msg,
+        });
+        continue;
+      }
+
       try {
-        const d = item.data;
-        const hsCode = d.hsCode;
+        const d = {
+          ...item.data,
+          hsCode,
+        };
         const descriptionVi = d.descriptionVi || `Mã HS ${hsCode}`;
         const descriptionEn = d.descriptionEn || null;
         const unit = d.unitVi || d.unitEn || null;
 
-        await prisma.hsCode.upsert({
-          where: {
-            countryCode_hsCode: { countryCode, hsCode },
-          },
-          update: {
-            descriptionVi,
-            descriptionEn,
-            unit,
-            templateData: d,
-          } as never,
-          create: {
+        await prisma.hsCode.create({
+          data: {
             countryCode,
             hsCode,
             descriptionVi,
@@ -81,11 +129,13 @@ export async function POST(req: NextRequest) {
           } as never,
         });
 
+        seenInBatchSet.add(hsCode);
+        existingSet.add(hsCode);
         successCount++;
       } catch (rowErr) {
         errors.push({
-          row: item.rowNumber,
-          hsCode: item.data.hsCode,
+          row: rowNum,
+          hsCode,
           message: rowErr instanceof Error ? rowErr.message : 'Lỗi ghi dòng dữ liệu',
         });
       }
@@ -97,7 +147,8 @@ export async function POST(req: NextRequest) {
       processedRows: parsed.rows.length,
       successCount,
       failedCount: errors.length,
-      errors: errors.slice(0, 30),
+      duplicateRows,
+      errors: errors.slice(0, 50),
     });
   } catch (err) {
     console.error('[admin/hs-codes/import][POST] error:', err);

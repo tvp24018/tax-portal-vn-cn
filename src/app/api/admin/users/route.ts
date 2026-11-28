@@ -1,35 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getCurrentUser } from '@/lib/auth';
 import { canManageRole, resolveMaxDevicesByActor } from '@/lib/auth-guards';
 import { isValidEmail, normalizeEmail } from '@/lib/email-validator';
-import type { Role, UserStatus } from '@prisma/client';
+import { Role, UserStatus } from '@prisma/client';
 import crypto from 'crypto';
-
-interface SessionPayload {
-  userId?: string;
-  email?: string;
-  role?: string;
-  sessionId?: string;
-  rawToken?: string;
-}
-
-function verifySessionToken(token: string | undefined, secret: string): SessionPayload | null {
-  if (!token || !token.includes('.')) return null;
-  const [encoded, sig] = token.split('.');
-  const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
-
-  const sigBuf = Buffer.from(sig);
-  const expBuf = Buffer.from(expectedSig);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return null;
-  }
-
-  try {
-    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
-  } catch {
-    return null;
-  }
-}
 
 function hashPassword(plain: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -39,27 +14,24 @@ function hashPassword(plain: string): string {
 
 function mapRoleToSchema(raw?: unknown): Role {
   const upper = String(raw || 'USER_L2').trim().toUpperCase();
-  if (upper === 'SUPER_ADMIN') return 'SUPER_ADMIN';
-  if (upper === 'ADMIN' || upper === 'ADMIN_L1') return 'ADMIN_L1';
-  return 'USER_L2';
+  if (upper === 'SUPER_ADMIN') return Role.SUPER_ADMIN;
+  if (upper === 'ADMIN' || upper === 'ADMIN_L1') return Role.ADMIN_L1;
+  return Role.USER_L2;
 }
 
 function mapStatusToSchema(raw?: unknown): UserStatus {
   const upper = String(raw || 'ACTIVE').trim().toUpperCase();
   if (upper === 'SUSPENDED' || upper === 'INACTIVE' || upper === 'REJECTED' || upper === 'PENDING') {
-    return 'SUSPENDED';
+    return UserStatus.SUSPENDED;
   }
-  if (upper === 'EXPIRED') return 'EXPIRED';
-  return 'ACTIVE';
+  if (upper === 'EXPIRED') return UserStatus.EXPIRED;
+  return UserStatus.ACTIVE;
 }
 
-export async function GET(req: NextRequest) {
+export async function GET(_req: NextRequest) {
   try {
-    const secret = process.env.SESSION_SECRET || 'dev-fallback-secret-change-me';
-    const token = req.cookies.get('tax_portal_session')?.value;
-    const actor = verifySessionToken(token, secret);
-
-    if (!actor || (actor.role !== 'SUPER_ADMIN' && actor.role !== 'ADMIN_L1')) {
+    const actor = await getCurrentUser();
+    if (!actor || (actor.role !== Role.SUPER_ADMIN && actor.role !== Role.ADMIN_L1)) {
       return NextResponse.json({ error: 'Không có quyền truy cập.' }, { status: 401 });
     }
 
@@ -89,11 +61,8 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const secret = process.env.SESSION_SECRET || 'dev-fallback-secret-change-me';
-    const token = req.cookies.get('tax_portal_session')?.value;
-    const actor = verifySessionToken(token, secret);
-
-    if (!actor || (actor.role !== 'SUPER_ADMIN' && actor.role !== 'ADMIN_L1')) {
+    const actor = await getCurrentUser();
+    if (!actor || (actor.role !== Role.SUPER_ADMIN && actor.role !== Role.ADMIN_L1)) {
       return NextResponse.json(
         { error: 'Vui lòng đăng nhập quản trị trước.' },
         { status: 401 }
@@ -167,7 +136,7 @@ export async function POST(req: NextRequest) {
         passwordHash: hashPassword(rawPassword || crypto.randomBytes(12).toString('hex')),
         role: targetRole,
         status: normalizedStatus,
-        parentAdminId: actor.userId || null,
+        parentAdminId: actor.id || null,
         validUntil,
         maxDevices: enforcedMaxDevices,
         quotaTotal: Number(body.quotaTotal ?? 100),

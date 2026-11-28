@@ -1,21 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { evaluateLoginAccess } from '@/lib/auth-guards';
 import { isValidEmail, normalizeEmail } from '@/lib/email-validator';
-import { LEGACY_SESSION_COOKIE_NAME, SESSION_COOKIE_NAME, hashToken } from '@/lib/auth';
+import {
+  LEGACY_SESSION_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  getSessionSecret,
+  hashToken,
+} from '@/lib/auth';
+import { UserStatus } from '@prisma/client';
 import crypto from 'crypto';
 
-function getLoginSecret(): string {
-  return (
-    process.env.SESSION_SECRET ||
-    process.env.AUTH_SECRET ||
-    process.env.NEXTAUTH_SECRET ||
-    process.env.DATABASE_URL ||
-    'dev-secret-change-me'
-  );
-}
-
-function signSessionToken(
+function signLoginToken(
   payload: {
     userId: string;
     email: string;
@@ -56,11 +51,6 @@ export async function POST(req: NextRequest) {
 
     const user = await prisma.user.findUnique({
       where: { email },
-      include: {
-        sessions: {
-          orderBy: { lastSeenAt: 'asc' },
-        },
-      },
     });
 
     if (!user) {
@@ -70,9 +60,29 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (String(user.status) === 'PENDING') {
+    if (user.status === UserStatus.PENDING) {
       return NextResponse.json(
         { error: 'Tài khoản của bạn đang chờ quản trị viên kiểm tra và duyệt.' },
+        { status: 403 }
+      );
+    }
+
+    if (user.status === UserStatus.SUSPENDED) {
+      return NextResponse.json(
+        { error: 'Tài khoản của bạn đã bị tạm khóa.' },
+        { status: 403 }
+      );
+    }
+
+    if (user.validUntil && new Date(user.validUntil) < new Date()) {
+      if (user.status === UserStatus.ACTIVE) {
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { status: UserStatus.EXPIRED },
+        });
+      }
+      return NextResponse.json(
+        { error: 'Tài khoản của bạn đã hết thời hạn sử dụng.' },
         { status: 403 }
       );
     }
@@ -96,15 +106,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const activeSessions = (user.sessions || []).map((s) => ({
-      sessionId: s.id,
-      deviceId: s.tokenHash,
-      lastActiveAt: s.lastSeenAt,
-    }));
+    // Chỉ cho phép 1 thiết bị hoạt động đồng thời; khi đăng nhập ở thiết bị mới sẽ xóa phiên cũ
+    await prisma.userSession.deleteMany({
+      where: { userId: user.id },
+    });
 
     const sessionId = crypto.randomUUID();
-    const secret = getLoginSecret();
-    const cookieValue = signSessionToken(
+    const secret = getSessionSecret();
+    const cookieValue = signLoginToken(
       {
         userId: user.id,
         email: user.email,
@@ -115,33 +124,12 @@ export async function POST(req: NextRequest) {
     );
     const cookieTokenHash = hashToken(cookieValue);
 
-    const guard = evaluateLoginAccess(
-      {
-        id: user.id,
-        email: user.email,
-        status: user.status,
-        validUntil: user.validUntil,
-        maxDevices: user.maxDevices,
-      },
-      activeSessions.length,
-      cookieTokenHash,
-      activeSessions.map((s) => s.deviceId),
-      {
-        evictOldestOnOverflow: false,
-        activeSessions,
-      }
-    );
-
-    if (!guard.allowed) {
-      return NextResponse.json({ error: guard.error }, { status: 403 });
-    }
-
     await prisma.userSession.create({
       data: {
         id: sessionId,
         userId: user.id,
         tokenHash: cookieTokenHash,
-        userAgent: req.headers.get('user-agent') || 'unknown',
+        userAgent: (req.headers.get('user-agent') || 'unknown').slice(0, 255),
         lastSeenAt: new Date(),
       },
     });
@@ -155,14 +143,15 @@ export async function POST(req: NextRequest) {
         role: user.role,
         status: user.status,
         validUntil: user.validUntil,
-        maxDevices: user.maxDevices,
+        maxDevices: 1,
       },
     });
 
+    const isHttps = req.nextUrl.protocol === 'https:';
     const cookieOptions = {
       httpOnly: true,
       sameSite: 'lax' as const,
-      secure: process.env.NODE_ENV === 'production',
+      secure: isHttps,
       path: '/',
       maxAge: 60 * 60 * 24 * 7,
     };

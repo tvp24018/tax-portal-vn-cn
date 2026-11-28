@@ -1,11 +1,22 @@
 'use client';
 
 import React, { useState } from 'react';
-import {
-  HS_TEMPLATE_COLUMNS,
-  buildTemplateWorkbookBuffer,
-  normalizeHsCode,
-} from '@/lib/hs-template';
+import { buildTemplateWorkbookBuffer, normalizeHsCode } from '@/lib/hs-template';
+
+interface DuplicateRowNotice {
+  row: number;
+  hsCode: string;
+  message: string;
+}
+
+interface ImportReportData {
+  totalCols: number;
+  processedRows: number;
+  successCount: number;
+  failedCount: number;
+  duplicateRows?: DuplicateRowNotice[];
+  errors: Array<{ row: number; hsCode?: string; message: string }>;
+}
 
 export default function AdminHsTemplateManager() {
   const [countryCode, setCountryCode] = useState<'VN' | 'CN'>('VN');
@@ -85,14 +96,9 @@ export default function AdminHsTemplateManager() {
   // Upload file cập nhật hàng loạt
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [importReport, setImportReport] = useState<{
-    totalCols: number;
-    processedRows: number;
-    successCount: number;
-    failedCount: number;
-    errors: Array<{ row: number; hsCode?: string; message: string }>;
-  } | null>(null);
+  const [importReport, setImportReport] = useState<ImportReportData | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
 
   const setField = (key: string, val: string) => {
     setFormData((prev) => ({ ...prev, [key]: val }));
@@ -112,7 +118,7 @@ export default function AdminHsTemplateManager() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `hs-code-template-107-cols-${countryCode}.xlsx`;
+    a.download = `hs-code-template-${countryCode}.xlsx`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -142,11 +148,16 @@ export default function AdminHsTemplateManager() {
       });
       const json = await res.json();
       if (!res.ok) {
-        setSingleMessage({ type: 'err', text: json.error || 'Lưu thất bại.' });
+        setSingleMessage({
+          type: 'err',
+          text:
+            json.error ||
+            `Mã HS ${cleanCode} (${countryCode}) cập nhật không thành công do đã tồn tại trong hệ thống.`,
+        });
       } else {
         setSingleMessage({
           type: 'ok',
-          text: `Đã cập nhật nội dung mã HS ${cleanCode} (${countryCode}) theo mẫu ${HS_TEMPLATE_COLUMNS.length} cột.`,
+          text: `Đã cập nhật nội dung mã HS ${cleanCode} (${countryCode}) thành công`,
         });
       }
     } catch {
@@ -160,6 +171,7 @@ export default function AdminHsTemplateManager() {
     e.preventDefault();
     setImportError(null);
     setImportReport(null);
+    setDuplicateModalOpen(false);
 
     if (!selectedFile) {
       setImportError('Vui lòng chọn file Excel (.xlsx) hoặc CSV trước khi tải lên.');
@@ -176,11 +188,14 @@ export default function AdminHsTemplateManager() {
         method: 'POST',
         body: fd,
       });
-      const json = await res.json();
+      const json = (await res.json()) as ImportReportData & { error?: string };
       if (!res.ok) {
         setImportError(json.error || 'Import file thất bại.');
       } else {
         setImportReport(json);
+        if (Array.isArray(json.duplicateRows) && json.duplicateRows.length > 0) {
+          setDuplicateModalOpen(true);
+        }
       }
     } catch {
       setImportError('Lỗi kết nối khi tải file lên.');
@@ -188,6 +203,8 @@ export default function AdminHsTemplateManager() {
       setUploading(false);
     }
   };
+
+  const duplicateRows = importReport?.duplicateRows ?? [];
 
   const ftaCodes = [
     ['ACFTA', 'fta_ACFTA'],
@@ -217,14 +234,14 @@ export default function AdminHsTemplateManager() {
 
   return (
     <div className="space-y-8">
-      {/* Thanh chọn thị trường & tải file mẫu 107 cột */}
+      {/* Thanh chọn thị trường & tải file mẫu */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
-            Quản lý &amp; Cập nhật HS Code theo mẫu Template ({HS_TEMPLATE_COLUMNS.length} cột)
+            Quản lý &amp; Cập nhật HS Code theo mẫu Template
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Quy cách file: Dòng 1 là số lượng/chỉ số cột (1–107), Dòng 2 là tiêu đề cột, từ Dòng 3 trở đi là dữ liệu.
+            Quy cách file: Dòng 1 là số thứ tự cột, Dòng 2 là tiêu đề cột, từ Dòng 3 trở đi là dữ liệu.
           </p>
         </div>
 
@@ -286,16 +303,29 @@ export default function AdminHsTemplateManager() {
 
         {importReport && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-sm text-slate-800 space-y-2">
-            <p className="font-semibold text-emerald-900">
-              Hoàn tất xử lý file ({importReport.totalCols} cột): thành công{' '}
-              <strong>{importReport.successCount}</strong> / {importReport.processedRows} mã HS, lỗi{' '}
-              <strong>{importReport.failedCount}</strong> dòng.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-emerald-900">
+                Hoàn tất xử lý file ({importReport.totalCols} cột): thành công{' '}
+                <strong>{importReport.successCount}</strong> / {importReport.processedRows} mã HS,
+                không cập nhật / lỗi <strong>{importReport.failedCount}</strong> dòng.
+              </p>
+              {duplicateRows.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDuplicateModalOpen(true)}
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                >
+                  Xem thông báo dòng trùng ({duplicateRows.length})
+                </button>
+              )}
+            </div>
+
             {importReport.errors.length > 0 && (
               <ul className="list-disc pl-5 text-xs text-red-700 space-y-1">
                 {importReport.errors.map((er, idx) => (
                   <li key={idx}>
-                    Dòng {er.row} {er.hsCode ? `(${er.hsCode})` : ''}: {er.message}
+                    {er.message ||
+                      `Dòng ${er.row} ${er.hsCode ? `(${er.hsCode})` : ''}: cập nhật không thành công.`}
                   </li>
                 ))}
               </ul>
@@ -636,6 +666,55 @@ export default function AdminHsTemplateManager() {
           </button>
         </div>
       </form>
+
+      {/* Cửa sổ thông báo các dòng HS Code 8 chữ số đã tồn tại trên hệ thống */}
+      {duplicateModalOpen && duplicateRows.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-base font-bold text-rose-700">
+                  Thông báo HS Code đã tồn tại trên hệ thống
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Các hàng dưới đây không được cập nhật do mã HS 8 chữ số đã có sẵn trên hệ thống.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuplicateModalOpen(false)}
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              >
+                Đóng
+              </button>
+            </div>
+
+            <div className="max-h-72 overflow-y-auto space-y-2 rounded-xl border border-rose-100 bg-rose-50/50 p-3">
+              {duplicateRows.map((item) => (
+                <div
+                  key={`${item.row}-${item.hsCode}`}
+                  className="rounded-lg border border-rose-200 bg-white px-3.5 py-2.5 text-sm text-slate-800"
+                >
+                  <div className="font-mono text-xs font-semibold text-rose-700">
+                    Mã HS 8 số: {item.hsCode}
+                  </div>
+                  <div className="mt-0.5">{item.message}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDuplicateModalOpen(false)}
+                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+              >
+                Đã hiểu
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

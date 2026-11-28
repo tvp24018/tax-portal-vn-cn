@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { isValidEmail } from '@/lib/email-validator';
 import AdminHsTemplateManager from '@/components/AdminHsTemplateManager';
+import AdminHsReportTab from '@/components/AdminHsReportTab';
 
-type AdminTab = 'dashboard' | 'hs_template' | 'members' | 'home_members';
+type AdminTab = 'dashboard' | 'hs_template' | 'report' | 'members' | 'home_members';
 type HomeStatusFilter = 'ALL' | 'PENDING' | 'ACTIVE' | 'SUSPENDED';
 
 interface UserRecord {
@@ -46,8 +47,9 @@ export default function AdminPortalPage() {
   // Left sidebar active tab
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
 
-  // Users data & feedback
+  // Users & HS Code summary state
   const [users, setUsers] = useState<UserRecord[]>([]);
+  const [totalHsCodes, setTotalHsCodes] = useState<number>(0);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [bannerMsg, setBannerMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -75,7 +77,20 @@ export default function AdminPortalPage() {
     }
   }, [isSuperAdmin]);
 
-  async function loadUsers() {
+  const loadHsCodeCount = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/hs-codes?limit=1', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.ok && typeof data.totalSystemHsCodes === 'number') {
+        setTotalHsCodes(data.totalSystemHsCodes);
+      }
+    } catch {
+      // Ignore count fetch error
+    }
+  }, []);
+
+  const loadUsers = useCallback(async () => {
     setLoadingUsers(true);
     setErrorMsg('');
     try {
@@ -90,12 +105,13 @@ export default function AdminPortalPage() {
         return;
       }
       setUsers(Array.isArray(data.users) ? data.users : []);
+      await loadHsCodeCount();
     } catch {
       setErrorMsg('Lỗi kết nối khi tải danh sách tài khoản.');
     } finally {
       setLoadingUsers(false);
     }
-  }
+  }, [loadHsCodeCount]);
 
   useEffect(() => {
     let active = true;
@@ -107,7 +123,7 @@ export default function AdminPortalPage() {
           const u = data.user || data;
           if (active && u && (u.role === 'SUPER_ADMIN' || u.role === 'ADMIN_L1')) {
             setCurrentUser(u);
-            await loadUsers();
+            await Promise.all([loadUsers(), loadHsCodeCount()]);
           }
         }
       } catch {
@@ -120,7 +136,7 @@ export default function AdminPortalPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [loadUsers, loadHsCodeCount]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -154,7 +170,7 @@ export default function AdminPortalPage() {
       }
       setCurrentUser(loggedUser);
       setLoginPassword('');
-      await loadUsers();
+      await Promise.all([loadUsers(), loadHsCodeCount()]);
     } catch {
       setLoginError('Có lỗi kết nối khi đăng nhập.');
     } finally {
@@ -405,7 +421,12 @@ export default function AdminPortalPage() {
     {
       id: 'hs_template',
       label: 'HS Code & Template',
-      desc: 'Cập nhật & import 107 cột',
+      desc: 'Cập nhật HS Code',
+    },
+    {
+      id: 'report',
+      label: 'Báo cáo HS Code',
+      desc: 'Chi tiết & bộ lọc dữ liệu',
     },
     { id: 'members', label: 'Quản trị thành viên', desc: 'Tài khoản & ngày hết hạn' },
     {
@@ -445,6 +466,9 @@ export default function AdminPortalPage() {
                     setBannerMsg('');
                     setErrorMsg('');
                     setActiveTab(item.id);
+                    if (item.id === 'dashboard') {
+                      void loadHsCodeCount();
+                    }
                   }}
                   className={`w-full text-left rounded-lg px-3 py-2.5 transition ${
                     active
@@ -488,6 +512,7 @@ export default function AdminPortalPage() {
             type="button"
             onClick={() => {
               document.cookie = 'tax_portal_session=; Max-Age=0; path=/';
+              document.cookie = 'vn_cn_tax_session=; Max-Age=0; path=/';
               setCurrentUser(null);
             }}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
@@ -510,7 +535,10 @@ export default function AdminPortalPage() {
           </div>
           <button
             type="button"
-            onClick={loadUsers}
+            onClick={() => {
+              void loadUsers();
+              void loadHsCodeCount();
+            }}
             disabled={loadingUsers}
             className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
@@ -532,7 +560,11 @@ export default function AdminPortalPage() {
 
         {activeTab === 'dashboard' && (
           <section className="space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <p className="text-xs font-medium text-slate-500">Tổng HS Code đã cập nhật</p>
+                <p className="text-2xl font-bold text-emerald-700 mt-1">{totalHsCodes}</p>
+              </div>
               <div className="bg-white border border-slate-200 rounded-xl p-4">
                 <p className="text-xs font-medium text-slate-500">Tổng tài khoản</p>
                 <p className="text-2xl font-bold text-slate-900 mt-1">{stats.totalAll}</p>
@@ -589,7 +621,17 @@ export default function AdminPortalPage() {
           </section>
         )}
 
-        {activeTab === 'hs_template' && <AdminHsTemplateManager />}
+        {activeTab === 'hs_template' && (
+          <div
+            onMouseUp={() => {
+              void loadHsCodeCount();
+            }}
+          >
+            <AdminHsTemplateManager />
+          </div>
+        )}
+
+        {activeTab === 'report' && <AdminHsReportTab onTotalCountChange={setTotalHsCodes} />}
 
         {activeTab === 'members' && (
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -824,13 +866,6 @@ export default function AdminPortalPage() {
                       </td>
                     </tr>
                   ))}
-                  {homeMembers.length === 0 && (
-                    <tr>
-                      <td colSpan={5} className="py-6 text-center text-sm text-slate-500">
-                        Không có hồ sơ nào khớp với bộ lọc hiện tại.
-                      </td>
-                    </tr>
-                  )}
                 </tbody>
               </table>
             </div>
