@@ -110,13 +110,13 @@ export async function POST(req: NextRequest) {
       }
 
       try {
-        const d = {
-          ...item.data,
+        const d: Record<string, string | undefined> = {
+          ...(item.data as Record<string, string | undefined> | undefined),
           hsCode,
         };
-        const descriptionVi = d.descriptionVi || `Mã HS ${hsCode}`;
-        const descriptionEn = d.descriptionEn || null;
-        const unit = d.unitVi || d.unitEn || null;
+        const descriptionVi = d.descriptionVi?.trim() || `Mã HS ${hsCode}`;
+        const descriptionEn = d.descriptionEn?.trim() || null;
+        const unit = d.unitVi?.trim() || d.unitEn?.trim() || null;
 
         await prisma.hsCode.create({
           data: {
