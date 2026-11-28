@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { Role, UserStatus } from '@prisma/client';
 
 export const SESSION_COOKIE_NAME = 'vn_cn_tax_session';
+export const LEGACY_SESSION_COOKIE_NAME = 'tax_portal_session';
 
 export interface SessionPayload {
   userId: string;
@@ -13,7 +14,13 @@ export interface SessionPayload {
 }
 
 function getSecret(): string {
-  return process.env.SESSION_SECRET || process.env.DATABASE_URL || 'dev-secret-change-me';
+  return (
+    process.env.SESSION_SECRET ||
+    process.env.AUTH_SECRET ||
+    process.env.NEXTAUTH_SECRET ||
+    process.env.DATABASE_URL ||
+    'dev-secret-change-me'
+  );
 }
 
 export function hashToken(token: string): string {
@@ -57,13 +64,26 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
     const parsed = JSON.parse(
       Buffer.from(encodedPayload, 'base64url').toString('utf8')
     ) as SessionPayload;
-    if (!parsed.userId || !parsed.sessionId || !parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+    if (
+      !parsed.userId ||
+      !parsed.sessionId ||
+      !parsed.exp ||
+      parsed.exp < Math.floor(Date.now() / 1000)
+    ) {
       return null;
     }
     return parsed;
   } catch {
     return null;
   }
+}
+
+async function readSessionCookieToken(): Promise<string | undefined> {
+  const cookieStore = await cookies();
+  return (
+    cookieStore.get(SESSION_COOKIE_NAME)?.value ||
+    cookieStore.get(LEGACY_SESSION_COOKIE_NAME)?.value
+  );
 }
 
 export async function registerDeviceSession(
@@ -109,18 +129,19 @@ export async function registerDeviceSession(
 
 export async function revokeCurrentDeviceSession(): Promise<void> {
   const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const token = await readSessionCookieToken();
   const session = verifySessionToken(token);
   if (session?.sessionId) {
     await prisma.userSession.deleteMany({
       where: { id: session.sessionId },
     });
   }
+  cookieStore.delete(SESSION_COOKIE_NAME);
+  cookieStore.delete(LEGACY_SESSION_COOKIE_NAME);
 }
 
 export async function getCurrentUser() {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const token = await readSessionCookieToken();
   const session = verifySessionToken(token);
   if (!session) return null;
 
@@ -144,14 +165,16 @@ export async function getCurrentUser() {
       validUntil: true,
       maxDevices: true,
       maxSubAccounts: true,
-      quotaTotal: true,
-      quotaUsed: true,
     },
   });
 
   if (!user) return null;
 
-  if (user.status === UserStatus.ACTIVE && user.validUntil && new Date(user.validUntil) < new Date()) {
+  if (
+    user.status === UserStatus.ACTIVE &&
+    user.validUntil &&
+    new Date(user.validUntil) < new Date()
+  ) {
     await prisma.user.update({
       where: { id: user.id },
       data: { status: UserStatus.EXPIRED },
