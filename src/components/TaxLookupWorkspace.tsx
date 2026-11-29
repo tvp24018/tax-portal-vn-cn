@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 interface TaxRateItem {
   id: string;
@@ -196,6 +196,12 @@ function formatDottedHs(raw: string): {
 }
 
 export default function TaxLookupWorkspace() {
+  useEffect(() => {
+    fetch('/api/analytics/visit', { method: 'POST' }).catch(() => {
+      // Bỏ qua lỗi mạng khi ghi nhận thống kê
+    });
+  }, []);
+
   const [country, setCountry] = useState<'VN' | 'CN'>('VN');
   const [direction, setDirection] = useState<'IMPORT' | 'EXPORT'>('IMPORT');
   const [query, setQuery] = useState('');

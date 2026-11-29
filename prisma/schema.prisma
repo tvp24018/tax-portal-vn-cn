@@ -120,3 +120,26 @@ model TaxRate {
   @@index([hsCodeId, direction])
 }
 
+model PageVisit {
+  id        String   @id @default(cuid())
+  dateKey   String   @unique // Định dạng YYYY-MM-DD theo giờ Việt Nam
+  count     Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  action     String   // Ví dụ: VIEW_LOOKUP, CREATE_USER, UPDATE_USER, TOGGLE_STATUS, APPROVE_NOTIFY, REFRESH_DATA
+  category   String   @default("ADMIN") // TRA_CUU | CHINH_SUA | THANH_VIEN | HE_THONG
+  actorEmail String
+  actorRole  String
+  target     String?  // Ví dụ: email thành viên hoặc mã HS / tab
+  summary    String   // Tóm tắt ngắn gọn thao tác
+  changes    String?  // Chi tiết thông tin đã thay đổi (JSON hoặc mô tả chi tiết)
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([actorEmail])
+  @@index([action])
+}

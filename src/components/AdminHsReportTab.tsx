@@ -1,174 +1,220 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import HsTemplateDetailView from '@/components/HsTemplateDetailView';
 
-export interface HsCodeRecord {
+interface HsReportItem {
   id: string;
   countryCode: string;
   hsCode: string;
   descriptionVi: string;
   descriptionEn?: string | null;
   unit?: string | null;
-  templateData?: Record<string, unknown> | null;
+  templateData?: Record<string, string | number | null | undefined> | null;
   updatedAt?: string;
+  createdAt?: string;
 }
 
 interface AdminHsReportTabProps {
   onTotalCountChange?: (total: number) => void;
 }
 
+function formatDateTime(iso?: string): { time: string; date: string } {
+  if (!iso) return { time: '—', date: '—' };
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return { time: '—', date: '—' };
+  return {
+    time: d.toLocaleTimeString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    }),
+    date: d.toLocaleDateString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    }),
+  };
+}
+
 export default function AdminHsReportTab({ onTotalCountChange }: AdminHsReportTabProps) {
-  const [items, setItems] = useState<HsCodeRecord[]>([]);
-  const [totalSystem, setTotalSystem] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [items, setItems] = useState<HsReportItem[]>([]);
+  const [totalSystem, setTotalSystem] = useState<number>(0);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [bannerMsg, setBannerMsg] = useState<string>('');
 
-  // Bộ lọc
-  const [countryCode, setCountryCode] = useState('ALL');
-  const [keyword, setKeyword] = useState('');
-  const [unitFilter, setUnitFilter] = useState('');
-  const [selectedField, setSelectedField] = useState('');
-  const [fieldValue, setFieldValue] = useState('');
+  // Bộ lọc dữ liệu HS Code
+  const [countryFilter, setCountryFilter] = useState<string>('ALL');
+  const [keyword, setKeyword] = useState<string>('');
+  const [unitFilter, setUnitFilter] = useState<string>('');
+  const [templateField, setTemplateField] = useState<string>('');
+  const [templateValue, setTemplateValue] = useState<string>('');
 
-  // Dòng đang mở xem chi tiết toàn bộ templateData
+  // ID hàng đang mở chi tiết hoặc đang ẩn
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [hiddenIds, setHiddenIds] = useState<Record<string, boolean>>({});
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const fetchReport = useCallback(async () => {
+  const loadReport = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setErrorMsg('');
     try {
-      const params = new URLSearchParams();
-      if (countryCode !== 'ALL') params.set('countryCode', countryCode);
-      if (keyword.trim()) params.set('q', keyword.trim());
-      if (unitFilter.trim()) params.set('unit', unitFilter.trim());
-      if (selectedField.trim() && fieldValue.trim()) {
-        params.set('field', selectedField.trim());
-        params.set('fieldValue', fieldValue.trim());
-      }
-
-      const res = await fetch(`/api/admin/hs-codes?${params.toString()}`, {
-        cache: 'no-store',
-      });
+      const res = await fetch('/api/admin/hs-codes?limit=300', { cache: 'no-store' });
       const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setError(data.error || 'Không thể tải báo cáo HS Code.');
+      if (!res.ok || !data?.ok) {
+        setErrorMsg(data?.error || 'Không tải được danh sách báo cáo HS Code.');
         return;
       }
+      const list: HsReportItem[] = Array.isArray(data.items)
+        ? data.items
+        : Array.isArray(data.data)
+          ? data.data
+          : [];
+      const sysTotal =
+        typeof data.totalSystemHsCodes === 'number' ? data.totalSystemHsCodes : list.length;
 
-      setItems(Array.isArray(data.items) ? data.items : []);
-      const sysCount = Number(data.totalSystemHsCodes ?? 0);
-      setTotalSystem(sysCount);
-      onTotalCountChange?.(sysCount);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi kết nối khi tải báo cáo.');
+      setItems(list);
+      setTotalSystem(sysTotal);
+      if (onTotalCountChange) {
+        onTotalCountChange(sysTotal);
+      }
+    } catch {
+      setErrorMsg('Lỗi kết nối khi tải báo cáo HS Code.');
     } finally {
       setLoading(false);
     }
-  }, [countryCode, keyword, unitFilter, selectedField, fieldValue, onTotalCountChange]);
+  }, [onTotalCountChange]);
 
   useEffect(() => {
-    fetchReport();
-  }, [fetchReport]);
+    void loadReport();
+  }, [loadReport]);
 
-  const handleDeleteRow = async (row: HsCodeRecord) => {
-    const confirmed = window.confirm(
-      `Bạn có chắc muốn xóa mã HS ${row.hsCode} (${row.countryCode}) khỏi hệ thống không?`
-    );
-    if (!confirmed) return;
-
-    setDeletingId(row.id);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await fetch(`/api/admin/hs-codes/${row.id}`, {
-        method: 'DELETE',
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setError(data.error || `Không thể xóa mã HS ${row.hsCode}.`);
-        return;
-      }
-
-      setItems((prev) => prev.filter((item) => item.id !== row.id));
-      if (expandedId === row.id) {
-        setExpandedId(null);
-      }
-      const nextTotal = Math.max(0, totalSystem - 1);
-      setTotalSystem(nextTotal);
-      onTotalCountChange?.(nextTotal);
-      setNotice(`Đã xóa mã HS ${row.hsCode} (${row.countryCode}) khỏi hệ thống.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi kết nối khi xóa mã HS.');
-    } finally {
-      setDeletingId(null);
-    }
-  };
-
-  // Tập hợp các key có trong templateData để lọc nhanh theo trường cụ thể
   const availableTemplateKeys = useMemo(() => {
     const keySet = new Set<string>();
-    for (const row of items) {
-      if (row.templateData && typeof row.templateData === 'object') {
-        Object.keys(row.templateData).forEach((k) => keySet.add(k));
+    for (const item of items) {
+      if (item.templateData && typeof item.templateData === 'object') {
+        for (const k of Object.keys(item.templateData)) {
+          keySet.add(k);
+        }
       }
     }
     return Array.from(keySet).sort();
   }, [items]);
 
-  const resetFilters = () => {
-    setCountryCode('ALL');
+  const filteredItems = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    const uq = unitFilter.trim().toLowerCase();
+    const tvq = templateValue.trim().toLowerCase();
+
+    return items.filter((item) => {
+      if (hiddenIds[item.id]) return false;
+      if (countryFilter !== 'ALL' && item.countryCode !== countryFilter) return false;
+
+      if (q) {
+        const matchCode = (item.hsCode || '').toLowerCase().includes(q);
+        const matchVi = (item.descriptionVi || '').toLowerCase().includes(q);
+        const matchEn = (item.descriptionEn || '').toLowerCase().includes(q);
+        if (!matchCode && !matchVi && !matchEn) return false;
+      }
+
+      if (uq) {
+        const uVal = String(
+          item.unit || (item.templateData && item.templateData.unitVi) || ''
+        ).toLowerCase();
+        if (!uVal.includes(uq)) return false;
+      }
+
+      if (templateField) {
+        const rawVal = item.templateData ? item.templateData[templateField] : '';
+        const strVal = rawVal === null || rawVal === undefined ? '' : String(rawVal).toLowerCase();
+        if (tvq && !strVal.includes(tvq)) return false;
+      }
+
+      return true;
+    });
+  }, [items, hiddenIds, countryFilter, keyword, unitFilter, templateField, templateValue]);
+
+  function resetFilters() {
+    setCountryFilter('ALL');
     setKeyword('');
     setUnitFilter('');
-    setSelectedField('');
-    setFieldValue('');
-  };
+    setTemplateField('');
+    setTemplateValue('');
+  }
+
+  async function handleDeleteHsCode(item: HsReportItem) {
+    setBannerMsg('');
+    setErrorMsg('');
+    setDeletingId(item.id);
+    try {
+      const res = await fetch(`/api/admin/hs-codes?id=${encodeURIComponent(item.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        setErrorMsg(data?.error || `Không thể xóa mã HS ${item.hsCode}.`);
+        return;
+      }
+      if (expandedId === item.id) {
+        setExpandedId(null);
+      }
+      setBannerMsg(`Đã xóa mã HS ${item.hsCode} (${item.countryCode}) khỏi hệ thống.`);
+      await loadReport();
+    } catch {
+      setErrorMsg('Lỗi kết nối khi xóa mã HS.');
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   return (
-    <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900">Báo cáo chi tiết HS Code</h2>
-          <p className="text-sm text-slate-500">
-            Toàn bộ mã HS đã đưa lên hệ thống, hỗ trợ lọc đa trường, xem chi tiết và xóa mã trùng lặp hoặc hết hiệu lực.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700">
-            Hiển thị: {items.length} / Tổng hệ thống: {totalSystem}
+    <div className="space-y-6">
+      {/* Thẻ tiêu đề báo cáo */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-3">
+        <h3 className="text-lg font-extrabold text-slate-900">Báo cáo chi tiết HS Code</h3>
+        <p className="text-xs sm:text-sm text-slate-600">
+          Toàn bộ mã HS đã đưa lên hệ thống, hỗ trợ lọc đa trường, xem chi tiết và xóa mã trùng
+          lặp hoặc hết hiệu lực.
+        </p>
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold font-mono tabular-nums">
+            Hiển thị: {filteredItems.length} / Tổng hệ thống: {totalSystem}
           </span>
           <button
             type="button"
-            onClick={fetchReport}
-            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            onClick={() => void loadReport()}
+            disabled={loading}
+            className="px-4 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 transition disabled:opacity-50"
           >
-            Làm mới
+            {loading ? 'Đang tải...' : 'Làm mới'}
           </button>
         </div>
-      </div>
+      </section>
 
-      {/* Bộ lọc */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-800">Bộ lọc dữ liệu HS Code</h3>
+      {/* Bộ lọc dữ liệu HS Code */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-sm font-bold text-slate-900">Bộ lọc dữ liệu HS Code</h4>
           <button
             type="button"
             onClick={resetFilters}
-            className="text-xs font-medium text-blue-600 hover:underline"
+            className="text-xs font-semibold text-blue-800 hover:underline"
           >
             Xóa bộ lọc
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">Thị trường</label>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">Thị trường</label>
             <select
-              value={countryCode}
-              onChange={(e) => setCountryCode(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
+              value={countryFilter}
+              onChange={(e) => setCountryFilter(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800"
             >
               <option value="ALL">Tất cả thị trường</option>
               <option value="VN">Việt Nam (VN)</option>
@@ -177,37 +223,40 @@ export default function AdminHsReportTab({ onTotalCountChange }: AdminHsReportTa
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">
               Mã HS / Mô tả / Từ khóa
             </label>
             <input
               type="text"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="VD: 09012110, cà phê, thuế..."
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800"
+              placeholder="VD: 09012110, cà phê..."
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">Đơn vị tính</label>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">Đơn vị tính</label>
             <input
               type="text"
               value={unitFilter}
               onChange={(e) => setUnitFilter(e.target.value)}
               placeholder="VD: kg, con, bộ..."
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800"
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">
               Trường trong Template
             </label>
             <select
-              value={selectedField}
-              onChange={(e) => setSelectedField(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
+              value={templateField}
+              onChange={(e) => {
+                setTemplateField(e.target.value);
+                if (!e.target.value) setTemplateValue('');
+              }}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
             >
               <option value="">-- Chọn trường lọc --</option>
               {availableTemplateKeys.map((key) => (
@@ -219,142 +268,143 @@ export default function AdminHsReportTab({ onTotalCountChange }: AdminHsReportTa
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">
               Giá trị trường lọc
             </label>
             <input
               type="text"
-              value={fieldValue}
-              onChange={(e) => setFieldValue(e.target.value)}
-              disabled={!selectedField}
-              placeholder={selectedField ? `Lọc theo ${selectedField}...` : 'Chọn trường trước'}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800 disabled:bg-slate-100"
+              disabled={!templateField}
+              value={templateValue}
+              onChange={(e) => setTemplateValue(e.target.value)}
+              placeholder={templateField ? `Nhập giá trị ${templateField}...` : 'Chọn trường trước'}
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-100"
             />
           </div>
         </div>
-      </div>
+      </section>
 
-      {notice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
-          {notice}
+      {bannerMsg && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs sm:text-sm text-emerald-800">
+          {bannerMsg}
         </div>
       )}
 
-      {error && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
-          {error}
+      {errorMsg && (
+        <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs sm:text-sm text-red-700">
+          {errorMsg}
         </div>
       )}
 
-      {/* Bảng danh sách chi tiết */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
+      {/* Bảng báo cáo & khối chi tiết template tiếng Việt phân tầng */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs overflow-x-auto">
+        <table className="w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+              <th className="py-3 px-3">Thị trường</th>
+              <th className="py-3 px-3">Mã HS</th>
+              <th className="py-3 px-3">Mô tả tiếng Việt</th>
+              <th className="py-3 px-3">Mô tả tiếng Anh</th>
+              <th className="py-3 px-3">Đơn vị tính</th>
+              <th className="py-3 px-3">Cập nhật lúc</th>
+              <th className="py-3 px-3 text-right">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 align-top">
+            {loading ? (
               <tr>
-                <th className="px-4 py-3">Thị trường</th>
-                <th className="px-4 py-3">Mã HS</th>
-                <th className="px-4 py-3">Mô tả tiếng Việt</th>
-                <th className="px-4 py-3">Mô tả tiếng Anh</th>
-                <th className="px-4 py-3">Đơn vị tính</th>
-                <th className="px-4 py-3">Cập nhật lúc</th>
-                <th className="px-4 py-3 text-right">Thao tác</th>
+                <td colSpan={7} className="py-8 text-center text-slate-500">
+                  Đang tải dữ liệu báo cáo HS Code...
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading ? (
-                <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                    Đang tải dữ liệu báo cáo...
-                  </td>
-                </tr>
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                    Không có mã HS nào khớp với điều kiện lọc.
-                  </td>
-                </tr>
-              ) : (
-                items.map((row) => {
-                  const isExpanded = expandedId === row.id;
-                  const isDeleting = deletingId === row.id;
-                  const tplEntries =
-                    row.templateData && typeof row.templateData === 'object'
-                      ? Object.entries(row.templateData).filter(
-                          ([, v]) => v !== null && v !== undefined && String(v).trim() !== ''
-                        )
-                      : [];
+            ) : filteredItems.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="py-8 text-center text-slate-500">
+                  Không có mã HS nào khớp với điều kiện lọc hiện tại.
+                </td>
+              </tr>
+            ) : (
+              filteredItems.map((item) => {
+                const isExpanded = expandedId === item.id;
+                const dt = formatDateTime(item.updatedAt || item.createdAt);
+                const displayUnit =
+                  item.unit ||
+                  (item.templateData && item.templateData.unitVi
+                    ? String(item.templateData.unitVi)
+                    : '—');
 
-                  return (
-                    <React.Fragment key={row.id}>
-                      <tr className="hover:bg-slate-50/80">
-                        <td className="px-4 py-3 font-medium text-slate-700">{row.countryCode}</td>
-                        <td className="px-4 py-3 font-mono font-semibold text-emerald-700">
-                          {row.hsCode}
-                        </td>
-                        <td className="px-4 py-3 text-slate-800">{row.descriptionVi}</td>
-                        <td className="px-4 py-3 text-slate-600">{row.descriptionEn || '—'}</td>
-                        <td className="px-4 py-3 text-slate-700">{row.unit || '—'}</td>
-                        <td className="px-4 py-3 text-xs text-slate-500">
-                          {row.updatedAt
-                            ? new Date(row.updatedAt).toLocaleString('vi-VN')
-                            : '—'}
-                        </td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setExpandedId(isExpanded ? null : row.id)}
-                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                            >
-                              {isExpanded ? 'Ẩn' : `Xem (${tplEntries.length} trường)`}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isDeleting}
-                              onClick={() => handleDeleteRow(row)}
-                              className="rounded-lg border border-rose-300 bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-                            >
-                              {isDeleting ? 'Đang xóa...' : 'Xóa'}
-                            </button>
-                          </div>
+                return (
+                  <React.Fragment key={item.id}>
+                    <tr className="hover:bg-slate-50/80">
+                      <td className="py-3.5 px-3 font-semibold text-slate-800 whitespace-nowrap">
+                        {item.countryCode}
+                      </td>
+                      <td className="py-3.5 px-3 font-mono font-bold text-emerald-700 whitespace-nowrap">
+                        {item.hsCode}
+                      </td>
+                      <td className="py-3.5 px-3 font-medium text-slate-900">
+                        {item.descriptionVi || '—'}
+                      </td>
+                      <td className="py-3.5 px-3 text-slate-700">
+                        {item.descriptionEn || '—'}
+                      </td>
+                      <td className="py-3.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                        {displayUnit}
+                      </td>
+                      <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
+                        <div>{dt.time}</div>
+                        <div>{dt.date}</div>
+                      </td>
+                      <td className="py-3.5 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(isExpanded ? null : item.id)}
+                            className="rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 px-2.5 py-1 text-xs font-semibold transition"
+                          >
+                            {isExpanded ? 'Thu gọn' : 'Chi tiết'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setHiddenIds((prev) => ({ ...prev, [item.id]: true }))
+                            }
+                            className="rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 px-2.5 py-1 text-xs font-semibold transition"
+                          >
+                            Ẩn
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingId === item.id}
+                            onClick={() => void handleDeleteHsCode(item)}
+                            className="rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50"
+                          >
+                            {deletingId === item.id ? 'Đang xóa...' : 'Xóa'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+
+                    {isExpanded && (
+                      <tr>
+                        <td colSpan={7} className="p-4 bg-slate-50/60">
+                          <HsTemplateDetailView
+                            hsCode={item.hsCode}
+                            countryCode={item.countryCode}
+                            descriptionVi={item.descriptionVi}
+                            descriptionEn={item.descriptionEn}
+                            unit={item.unit}
+                            templateData={item.templateData}
+                          />
                         </td>
                       </tr>
-
-                      {isExpanded && (
-                        <tr className="bg-slate-50">
-                          <td colSpan={7} className="px-5 py-4">
-                            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
-                              Nội dung chi tiết Template — Mã HS {row.hsCode} ({row.countryCode})
-                            </div>
-                            {tplEntries.length === 0 ? (
-                              <p className="text-xs text-slate-500">Không có dữ liệu template bổ sung.</p>
-                            ) : (
-                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                                {tplEntries.map(([k, v]) => (
-                                  <div
-                                    key={k}
-                                    className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-                                  >
-                                    <div className="font-mono font-medium text-slate-500">{k}</div>
-                                    <div className="mt-0.5 break-words font-medium text-slate-900">
-                                      {String(v)}
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                    )}
+                  </React.Fragment>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </section>
     </div>
   );
 }
