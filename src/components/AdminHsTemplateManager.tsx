@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import * as XLSX from 'xlsx';
 import { buildTemplateWorkbookBuffer, normalizeHsCode } from '@/lib/hs-template';
 
 interface DuplicateRowNotice {
@@ -17,6 +18,8 @@ interface ImportReportData {
   duplicateRows?: DuplicateRowNotice[];
   errors: Array<{ row: number; hsCode?: string; message: string }>;
 }
+
+const BATCH_SIZE = 300;
 
 export default function AdminHsTemplateManager() {
   const [countryCode, setCountryCode] = useState<'VN' | 'CN'>('VN');
@@ -96,6 +99,7 @@ export default function AdminHsTemplateManager() {
   // Upload file cập nhật hàng loạt
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [importReport, setImportReport] = useState<ImportReportData | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
@@ -171,6 +175,7 @@ export default function AdminHsTemplateManager() {
     e.preventDefault();
     setImportError(null);
     setImportReport(null);
+    setUploadProgress(null);
     setDuplicateModalOpen(false);
 
     if (!selectedFile) {
@@ -180,26 +185,98 @@ export default function AdminHsTemplateManager() {
 
     setUploading(true);
     try {
-      const fd = new FormData();
-      fd.append('file', selectedFile);
-      fd.append('countryCode', countryCode);
+      const arrayBuffer = await selectedFile.arrayBuffer();
+      const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+      const firstSheetName = workbook.SheetNames[0];
+      if (!firstSheetName) {
+        setImportError('File không có sheet dữ liệu hợp lệ.');
+        return;
+      }
 
-      const res = await fetch('/api/admin/hs-codes/import', {
-        method: 'POST',
-        body: fd,
+      const sheet = workbook.Sheets[firstSheetName];
+      const rawRows = XLSX.utils.sheet_to_json<Array<string | number | null>>(sheet, {
+        header: 1,
+        defval: '',
       });
-      const json = (await res.json()) as ImportReportData & { error?: string };
-      if (!res.ok) {
-        setImportError(json.error || 'Import file thất bại.');
-      } else {
-        setImportReport(json);
-        if (Array.isArray(json.duplicateRows) && json.duplicateRows.length > 0) {
-          setDuplicateModalOpen(true);
+
+      if (!Array.isArray(rawRows) || rawRows.length < 3) {
+        setImportError('File thiếu dòng tiêu đề hoặc không có dữ liệu từ dòng 3 trở đi.');
+        return;
+      }
+
+      const headerRow1 = rawRows[0] ?? [];
+      const headerRow2 = rawRows[1] ?? [];
+      const dataRows = rawRows.slice(2);
+
+      const totalBatches = Math.max(1, Math.ceil(dataRows.length / BATCH_SIZE));
+      const aggregated: ImportReportData = {
+        totalCols: Math.max(headerRow1.length, headerRow2.length),
+        processedRows: 0,
+        successCount: 0,
+        failedCount: 0,
+        duplicateRows: [],
+        errors: [],
+      };
+
+      for (let batchIdx = 0; batchIdx < totalBatches; batchIdx += 1) {
+        const start = batchIdx * BATCH_SIZE;
+        const end = start + BATCH_SIZE;
+        const chunk = dataRows.slice(start, end);
+
+        setUploadProgress(
+          `Đang xử lý lô ${batchIdx + 1}/${totalBatches} (${Math.min(end, dataRows.length)}/${dataRows.length} dòng)...`
+        );
+
+        const res = await fetch('/api/admin/hs-codes/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            countryCode,
+            fileName: selectedFile.name,
+            headerRow1,
+            headerRow2,
+            rows: chunk,
+            startRowNumber: start + 3,
+            batchIndex: batchIdx,
+            totalBatches,
+          }),
+        });
+
+        if (res.status === 413) {
+          setImportError(
+            `Lô ${batchIdx + 1}/${totalBatches} vượt quá giới hạn kích thước request (413). Hãy giảm BATCH_SIZE xuống 100.`
+          );
+          return;
+        }
+
+        const json = (await res.json()) as Partial<ImportReportData> & { error?: string };
+        if (!res.ok) {
+          setImportError(json.error || `Import thất bại ở lô ${batchIdx + 1}/${totalBatches}.`);
+          return;
+        }
+
+        if (typeof json.totalCols === 'number' && json.totalCols > aggregated.totalCols) {
+          aggregated.totalCols = json.totalCols;
+        }
+        aggregated.processedRows += Number(json.processedRows ?? chunk.length);
+        aggregated.successCount += Number(json.successCount ?? 0);
+        aggregated.failedCount += Number(json.failedCount ?? 0);
+        if (Array.isArray(json.duplicateRows)) {
+          aggregated.duplicateRows?.push(...json.duplicateRows);
+        }
+        if (Array.isArray(json.errors)) {
+          aggregated.errors.push(...json.errors);
         }
       }
+
+      setImportReport(aggregated);
+      if (aggregated.duplicateRows && aggregated.duplicateRows.length > 0) {
+        setDuplicateModalOpen(true);
+      }
     } catch {
-      setImportError('Lỗi kết nối khi tải file lên.');
+      setImportError('Lỗi đọc hoặc gửi dữ liệu file lên máy chủ.');
     } finally {
+      setUploadProgress(null);
       setUploading(false);
     }
   };
@@ -294,6 +371,12 @@ export default function AdminHsTemplateManager() {
             {uploading ? 'Đang xử lý...' : 'Tải lên & Cập nhật'}
           </button>
         </div>
+
+        {uploadProgress && (
+          <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs font-medium text-blue-900">
+            {uploadProgress}
+          </div>
+        )}
 
         {importError && (
           <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
