@@ -187,6 +187,15 @@ function formatDottedHs(raw: string): {
       fullFormatted: suffix ? `${prefix}.${middle}.${suffix}` : `${prefix}.${middle}`,
     };
   }
+  if (digits.length >= 4) {
+    const prefix = digits.slice(0, 4);
+    return {
+      prefix,
+      middle: '',
+      suffix: '',
+      fullFormatted: prefix,
+    };
+  }
   return {
     prefix: raw || '0101',
     middle: '30',
@@ -216,6 +225,15 @@ export default function TaxLookupWorkspace() {
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [legalModal, setLegalModal] = useState<{ title: string; content: string } | null>(null);
+
+  // State gửi phản ánh sai/thiếu thông tin cho Super Admin
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [issueType, setIssueType] = useState<'WRONG_DATA' | 'MISSING_DATA' | 'WRONG_TAX' | 'OTHER'>(
+    'WRONG_DATA'
+  );
+  const [feedbackDesc, setFeedbackDesc] = useState('');
+  const [feedbackEmail, setFeedbackEmail] = useState('');
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
 
   const notifyToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -298,6 +316,45 @@ export default function TaxLookupWorkspace() {
     return results.find((r) => r.id === selectedHsId) || results[0];
   }, [results, selectedHsId]);
 
+  const handleSendFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!feedbackDesc.trim()) {
+      notifyToast('Vui lòng mô tả thông tin bị sai hoặc thiếu.');
+      return;
+    }
+
+    setSubmittingFeedback(true);
+    try {
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          countryCode: country,
+          direction,
+          hsCode: activeItem?.hsCode || null,
+          queryText: query.trim() || null,
+          issueType,
+          description: feedbackDesc.trim(),
+          contactEmail: feedbackEmail.trim() || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        notifyToast(json.error || 'Không thể gửi phản ánh.');
+        return;
+      }
+
+      setFeedbackDesc('');
+      setFeedbackEmail('');
+      setFeedbackOpen(false);
+      notifyToast('Đã gửi phản ánh tới Super Admin!');
+    } catch {
+      notifyToast('Lỗi kết nối khi gửi phản ánh.');
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  };
+
   const activeTpl = useMemo(() => {
     if (!activeItem?.templateData || typeof activeItem.templateData !== 'object') {
       return {} as Record<string, string>;
@@ -306,6 +363,24 @@ export default function TaxLookupWorkspace() {
   }, [activeItem]);
 
   const activeRate = activeItem?.taxRates?.[0];
+
+  const queryDigits = useMemo(() => query.replace(/\D+/g, ''), [query]);
+  const activeDigits = useMemo(
+    () => (activeItem?.hsCode || queryDigits).replace(/\D+/g, ''),
+    [activeItem, queryDigits]
+  );
+
+  // 4 số -> Phần + Nhóm 4 số
+  // 6 số -> Phần + Chương + Phân nhóm 6 số
+  // 8 số trở lên -> toàn bộ thông tin chi tiết & biểu thuế
+  const viewLevel: 4 | 6 | 8 = useMemo(() => {
+    if (queryDigits.length === 4) return 4;
+    if (queryDigits.length === 6) return 6;
+    if (queryDigits.length >= 8) return 8;
+    if (activeDigits.length <= 4) return 4;
+    if (activeDigits.length <= 6) return 6;
+    return 8;
+  }, [queryDigits, activeDigits]);
 
   const ftaRows: FtaRowItem[] = useMemo(() => {
     if (!activeItem) return [];
@@ -368,9 +443,15 @@ export default function TaxLookupWorkspace() {
     [activeItem, query]
   );
 
-  const chapter2Digits = (activeItem?.hsCode || '01').replace(/\D+/g, '').slice(0, 2) || '01';
-  const group4Digits = (activeItem?.hsCode || '0101').replace(/\D+/g, '').slice(0, 4) || '0101';
-  const sub6Digits = (activeItem?.hsCode || '010130').replace(/\D+/g, '').slice(0, 6) || '010130';
+  const chapter2Digits = (activeItem?.hsCode || queryDigits || '01')
+    .replace(/\D+/g, '')
+    .slice(0, 2) || '01';
+  const group4Digits = (activeItem?.hsCode || queryDigits || '0101')
+    .replace(/\D+/g, '')
+    .slice(0, 4) || '0101';
+  const sub6Digits = (activeItem?.hsCode || queryDigits || '010130')
+    .replace(/\D+/g, '')
+    .slice(0, 6) || '010130';
 
   const mfnDisplay = formatRate(activeTpl.nkMfnRate ?? activeRate?.mfnRate ?? '5%');
   const normalDisplay = formatRate(activeTpl.nkTtRate ?? '7,5%');
@@ -389,6 +470,119 @@ export default function TaxLookupWorkspace() {
       style={{ backgroundColor: '#f3f9f6' }}
       className="min-h-screen text-slate-800 antialiased selection:bg-blue-800 selection:text-white"
     >
+      {toastMsg && (
+        <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg">
+          {toastMsg}
+        </div>
+      )}
+
+      {legalModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <h4 className="text-sm font-bold text-slate-900">{legalModal.title}</h4>
+              <button
+                type="button"
+                onClick={() => setLegalModal(null)}
+                className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              >
+                Đóng
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">
+              {legalModal.content}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {feedbackOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <form
+            onSubmit={handleSendFeedback}
+            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">
+                  Gửi phản ánh thông tin tới Super Admin
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {activeItem
+                    ? `Đang đính kèm mã HS: ${activeItem.hsCode} (${country} - ${direction})`
+                    : `Thị trường: ${country} | Từ khóa: ${query.trim() || 'Chưa nhập'}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFeedbackOpen(false)}
+                className="rounded-lg px-2 py-1 font-semibold text-slate-500 hover:bg-slate-100"
+              >
+                Đóng
+              </button>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Loại phản ánh</label>
+              <select
+                value={issueType}
+                onChange={(e) => setIssueType(e.target.value as typeof issueType)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+              >
+                <option value="WRONG_DATA">Thông tin mô tả / Phần / Chương bị sai</option>
+                <option value="MISSING_DATA">Thiếu dữ liệu mã HS / chú giải / văn bản</option>
+                <option value="WRONG_TAX">Thuế suất / FTA / chính sách mặt hàng chưa đúng</option>
+                <option value="OTHER">Góp ý / lỗi hiển thị khác</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Chi tiết thông tin bị sai hoặc thiếu *
+              </label>
+              <textarea
+                rows={4}
+                required
+                value={feedbackDesc}
+                onChange={(e) => setFeedbackDesc(e.target.value)}
+                placeholder="Ví dụ: Mã 85171300 thiếu chú giải Chương hoặc thuế MFN/VAT chưa khớp văn bản mới..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Email liên hệ của bạn (tùy chọn)
+              </label>
+              <input
+                type="email"
+                value={feedbackEmail}
+                onChange={(e) => setFeedbackEmail(e.target.value)}
+                placeholder="nhap-email@congty.com"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setFeedbackOpen(false)}
+                className="rounded-lg border border-slate-300 px-3.5 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={submittingFeedback}
+                className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {submittingFeedback ? 'Đang gửi...' : 'Gửi phản ánh'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
           <div className="flex items-center gap-3">
@@ -403,6 +597,13 @@ export default function TaxLookupWorkspace() {
           </div>
 
           <div className="flex items-center gap-2 text-sm">
+            <button
+              type="button"
+              onClick={() => setFeedbackOpen(true)}
+              className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition"
+            >
+              Phản ánh sai / thiếu
+            </button>
             <a
               href="/login"
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
@@ -428,7 +629,7 @@ export default function TaxLookupWorkspace() {
             Tra cứu mã HS &amp; Biểu thuế Xuất Nhập Khẩu
           </h2>
           <p className="mt-1 text-sm text-slate-600">
-            Tìm kiếm nhanh theo mã HS hoặc tên hàng hóa giữa Việt Nam và Trung Quốc.
+            Nhập 4 số để xem Phần &amp; Nhóm, 6 số để xem thêm Chương &amp; Phân nhóm, hoặc 8 số để xem đầy đủ biểu thuế.
           </p>
         </div>
 
@@ -485,7 +686,7 @@ export default function TaxLookupWorkspace() {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Ví dụ: 01012100, 09012110, cà phê..."
+                placeholder="Ví dụ: 8517 (4 số), 851713 (6 số), 85171300 (8 số)..."
                 className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm focus:border-emerald-600 focus:outline-none"
               />
             </div>
@@ -535,7 +736,7 @@ export default function TaxLookupWorkspace() {
           </section>
         ) : (
           <div className="space-y-8">
-            {results.length > 1 && (
+            {results.length > 1 && viewLevel === 8 && (
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-white p-3 text-xs">
                 <span className="font-semibold text-blue-950 mr-1">
                   Tìm thấy {results.length} mã HS phù hợp:
@@ -564,14 +765,28 @@ export default function TaxLookupWorkspace() {
               <span>Trang chủ</span>
               <span>/</span>
               <span>Danh mục hàng hóa XNK</span>
-              <span>/</span>
-              <span>Chương {chapter2Digits}</span>
+              {viewLevel >= 6 && (
+                <>
+                  <span>/</span>
+                  <span>Chương {chapter2Digits}</span>
+                </>
+              )}
               <span>/</span>
               <span>Nhóm {group4Digits}</span>
-              <span>/</span>
-              <span className="font-mono font-bold text-emerald-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
-                {activeItem.hsCode}
-              </span>
+              {viewLevel >= 6 && (
+                <>
+                  <span>/</span>
+                  <span>Phân nhóm {sub6Digits}</span>
+                </>
+              )}
+              {viewLevel === 8 && (
+                <>
+                  <span>/</span>
+                  <span className="font-mono font-bold text-emerald-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                    {activeItem.hsCode}
+                  </span>
+                </>
+              )}
             </nav>
 
             <section className="bg-white rounded-2xl border border-blue-200 shadow-xs overflow-hidden">
@@ -579,31 +794,55 @@ export default function TaxLookupWorkspace() {
                 <div className="space-y-2">
                   <div className="flex items-center flex-wrap gap-2">
                     <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-blue-100 text-blue-900 border border-blue-200">
-                      Mã HS ({activeItem.country.nameVi})
+                      {viewLevel === 4
+                        ? `Nhóm HS 4 số (${group4Digits})`
+                        : viewLevel === 6
+                        ? `Phân nhóm HS 6 số (${sub6Digits})`
+                        : `Mã HS (${activeItem.country.nameVi})`}
                     </span>
-                    <span className="text-xs text-slate-600">
-                      Đơn vị tính chuẩn:{' '}
-                      <strong className="text-emerald-700">
-                        {activeTpl.unitVi || activeItem.unit || '—'}
-                      </strong>
-                    </span>
+
+                    {viewLevel === 8 && (
+                      <span className="text-xs text-slate-600">
+                        Đơn vị tính chuẩn:{' '}
+                        <strong className="text-emerald-700">
+                          {activeItem.unit || activeTpl.unitVi || '—'}
+                        </strong>
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center flex-wrap gap-3">
                     <div className="inline-flex items-center bg-blue-950 text-white rounded-xl px-3.5 py-1.5 font-mono text-2xl sm:text-3xl font-extrabold tracking-wider shadow-xs border border-blue-800">
-                      <span className="text-sky-300">
-                        {hsParts.prefix}.{hsParts.middle}
-                      </span>
-                      <span className="text-emerald-400">
-                        {hsParts.suffix ? `.${hsParts.suffix}` : ''}
-                      </span>
+                      {viewLevel === 4 ? (
+                        <span className="text-sky-300">{group4Digits}</span>
+                      ) : viewLevel === 6 ? (
+                        <>
+                          <span className="text-sky-300">{group4Digits}</span>
+                          <span className="text-emerald-400">.{sub6Digits.slice(4, 6)}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-sky-300">
+                            {hsParts.prefix}.{hsParts.middle}
+                          </span>
+                          <span className="text-emerald-400">
+                            {hsParts.suffix ? `.${hsParts.suffix}` : ''}
+                          </span>
+                        </>
+                      )}
                     </div>
 
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard?.writeText(activeItem.hsCode);
-                        notifyToast(`Đã sao chép mã HS ${activeItem.hsCode}!`);
+                        const codeToCopy =
+                          viewLevel === 4
+                            ? group4Digits
+                            : viewLevel === 6
+                            ? sub6Digits
+                            : activeItem.hsCode;
+                        navigator.clipboard?.writeText(codeToCopy);
+                        notifyToast(`Đã sao chép mã HS ${codeToCopy}!`);
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-100 hover:bg-blue-200 text-blue-900 text-xs font-semibold transition border border-blue-200"
                     >
@@ -612,12 +851,19 @@ export default function TaxLookupWorkspace() {
                   </div>
 
                   <h3 className="text-xl sm:text-2xl font-bold text-blue-950 pt-1">
-                    {activeTpl.descriptionVi || activeItem.descriptionVi}{' '}
-                    {(activeTpl.descriptionEn || activeItem.descriptionEn) && (
-                      <span className="text-base font-semibold text-emerald-700">
-                        ({activeTpl.descriptionEn || activeItem.descriptionEn})
-                      </span>
-                    )}
+                    {viewLevel === 4
+                      ? activeTpl.desc4Vi || activeTpl.section || `Nhóm hàng ${group4Digits}`
+                      : viewLevel === 6
+                      ? activeTpl.descRemainderVi ||
+                        activeTpl.chapter ||
+                        `Phân nhóm hàng ${sub6Digits}`
+                      : activeTpl.descriptionVi || activeItem.descriptionVi}{' '}
+                    {viewLevel === 8 &&
+                      (activeTpl.descriptionEn || activeItem.descriptionEn) && (
+                        <span className="text-base font-semibold text-emerald-700">
+                          ({activeTpl.descriptionEn || activeItem.descriptionEn})
+                        </span>
+                      )}
                   </h3>
                 </div>
 
@@ -626,287 +872,364 @@ export default function TaxLookupWorkspace() {
                     Cấu trúc mã số hàng hóa
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Chương (2 số đầu):</span>
-                    <span className="font-mono font-bold text-blue-900">{chapter2Digits}</span>
-                  </div>
-                  <div className="flex justify-between">
                     <span className="text-slate-600">Nhóm (4 số đầu):</span>
                     <span className="font-mono font-bold text-blue-900">{group4Digits}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-600">Phân nhóm 6 số:</span>
-                    <span className="font-mono font-bold text-blue-700">{sub6Digits}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-600">Mã HS đầy đủ:</span>
-                    <span className="font-mono font-bold text-emerald-700">
-                      {hsParts.fullFormatted}
-                    </span>
-                  </div>
+                  {viewLevel >= 6 && (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Chương (2 số đầu):</span>
+                        <span className="font-mono font-bold text-blue-900">{chapter2Digits}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Phân nhóm 6 số:</span>
+                        <span className="font-mono font-bold text-blue-700">{sub6Digits}</span>
+                      </div>
+                    </>
+                  )}
+                  {viewLevel === 8 && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">Mã HS 8 số đầy đủ:</span>
+                      <span className="font-mono font-bold text-emerald-700">
+                        {hsParts.fullFormatted}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
               <div className="p-5 sm:p-6 bg-white space-y-5">
-                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-slate-800 leading-relaxed">
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="font-bold text-amber-950">
-                      Chính sách mặt hàng theo mã HS
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLegalModal({
-                          title: `Cơ sở pháp lý & Chính sách mã HS ${activeItem.hsCode}`,
-                          content: policyText,
-                        })
-                      }
-                      className="text-xs font-semibold text-blue-800 hover:underline"
-                    >
-                      Xem chi tiết chính sách
-                    </button>
+                <div
+                  className={`grid grid-cols-1 ${
+                    viewLevel >= 6 ? 'md:grid-cols-2' : 'md:grid-cols-1'
+                  } gap-4`}
+                >
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-4 text-xs text-slate-800 space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-blue-900">
+                      Phần biểu thuế
+                    </div>
+                    <div className="text-sm font-bold text-blue-950">
+                      {activeTpl.section || 'Đang cập nhật tên Phần'}
+                    </div>
+                    {activeTpl.sectionNote && (
+                      <p className="text-slate-700 leading-relaxed whitespace-pre-line">
+                        {activeTpl.sectionNote}
+                      </p>
+                    )}
+                    {viewLevel === 4 && activeTpl.desc4Vi && (
+                      <div className="pt-2 mt-2 border-t border-blue-200/70">
+                        <span className="font-bold text-blue-950">
+                          Mô tả nhóm 4 số ({group4Digits}):{' '}
+                        </span>
+                        <span>{activeTpl.desc4Vi}</span>
+                        {activeTpl.desc4En && (
+                          <span className="text-slate-500 italic"> ({activeTpl.desc4En})</span>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <p>{policyText}</p>
-                </div>
-              </div>
-            </section>
 
-            <section className="scroll-mt-20">
-              <div
-                style={{ backgroundColor: '#1e3a8a' }}
-                className="text-white rounded-t-2xl px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm border-b border-blue-800"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className="px-3.5 py-1.5 rounded-xl bg-emerald-100 text-emerald-950 font-extrabold text-base tracking-wide shadow-xs shrink-0">
-                    MỤC I
-                  </div>
-                  <div>
-                    <h2 className="text-lg sm:text-xl font-bold tracking-tight">
-                      BIỂU THUẾ VÀ CHÍNH SÁCH XUẤT NHẬP KHẨU ({activeItem.country.nameVi.toUpperCase()})
-                    </h2>
-                    <p className="text-xs text-blue-100 mt-0.5">
-                      Áp dụng cho chiều{' '}
-                      <strong>{direction === 'IMPORT' ? 'Nhập khẩu' : 'Xuất khẩu'}</strong>
-                    </p>
-                  </div>
-                </div>
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-950/70 border border-blue-400/30 text-xs font-semibold shrink-0">
-                  <span className="text-emerald-300">
-                    Quốc gia: {activeItem.country.nameVi} ({activeItem.country.code})
-                  </span>
-                </span>
-              </div>
-
-              <div className="bg-white rounded-b-2xl border-x border-b border-blue-200 p-5 sm:p-6 shadow-xs space-y-8">
-                <div>
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 pb-2 border-b border-blue-100">
-                    <div className="flex items-center gap-2.5">
-                      <span className="w-7 h-7 rounded-lg bg-blue-100 text-blue-900 border border-blue-200 font-bold text-sm flex items-center justify-center">
-                        A
-                      </span>
-                      <div>
-                        <h3 className="text-base font-bold text-blue-950">
-                          Các mức thuế cơ bản áp dụng
-                        </h3>
-                        <p className="text-xs text-slate-600">
-                          Thuế NK ưu đãi (MFN), thuế NK thông thường, VAT và thuế xuất khẩu
+                  {viewLevel >= 6 && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 text-xs text-slate-800 space-y-1.5">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-900">
+                        Chương biểu thuế
+                      </div>
+                      <div className="text-sm font-bold text-emerald-950">
+                        {activeTpl.chapter || `Chương ${chapter2Digits}`}
+                      </div>
+                      {activeTpl.chapterNote && (
+                        <p className="text-slate-700 leading-relaxed whitespace-pre-line">
+                          {activeTpl.chapterNote}
                         </p>
-                      </div>
+                      )}
                     </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
-                    <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4">
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs font-bold text-blue-950">Thuế NK Ưu đãi (MFN)</span>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-800 text-white">
-                          MFN
-                        </span>
-                      </div>
-                      <div className="text-3xl font-extrabold text-blue-800 font-mono my-1 tabular-nums">
-                        {mfnDisplay}
-                      </div>
-                      <p className="text-[11px] text-slate-600">
-                        {activeTpl.nkMfnDoc ? `Văn bản: ${activeTpl.nkMfnDoc}` : 'Thuế suất nhập khẩu ưu đãi'}
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl border border-blue-200/80 bg-blue-50/30 p-4">
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs font-bold text-blue-950">Thuế NK Thông thường</span>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-900 border border-blue-200">
-                          NK TT
-                        </span>
-                      </div>
-                      <div className="text-3xl font-extrabold text-red-700 font-mono my-1 tabular-nums">
-                        {normalDisplay}
-                      </div>
-                      <p className="text-[11px] text-slate-600">
-                        {activeTpl.nkTtDoc ? `Văn bản: ${activeTpl.nkTtDoc}` : 'Áp dụng ngoài diện ưu đãi MFN'}
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl border border-blue-200/80 bg-white p-4">
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs font-bold text-blue-950">Thuế Giá trị gia tăng</span>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-                          VAT
-                        </span>
-                      </div>
-                      <div className="text-3xl font-extrabold text-blue-900 font-mono my-1 tabular-nums">
-                        {vatDisplay}
-                      </div>
-                      <p className="text-[11px] text-slate-600">
-                        {activeTpl.vatDoc ? `Văn bản: ${activeTpl.vatDoc}` : 'Thuế suất GTGT khâu nhập khẩu'}
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl border border-blue-200/80 bg-white p-4">
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs font-bold text-blue-950">Thuế Xuất khẩu</span>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                          XK
-                        </span>
-                      </div>
-                      <div className="text-3xl font-extrabold text-emerald-700 font-mono my-1 tabular-nums">
-                        {exportDisplay}
-                      </div>
-                      <p className="text-[11px] text-slate-600">
-                        {activeTpl.exportDoc ? `Văn bản: ${activeTpl.exportDoc}` : 'Thuế suất xuất khẩu áp dụng'}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-blue-50/40 border border-blue-200/80 rounded-xl p-3.5 text-xs">
-                    <div className="flex items-center justify-between px-2 py-1 border-b sm:border-b-0 sm:border-r border-blue-200/70">
-                      <span className="text-slate-700 font-medium">Thuế TTĐB:</span>
-                      <span className="font-bold text-blue-950">{specialTaxDisplay}</span>
-                    </div>
-                    <div className="flex items-center justify-between px-2 py-1 border-b sm:border-b-0 sm:border-r border-blue-200/70">
-                      <span className="text-slate-700 font-medium">Thuế BVMT:</span>
-                      <span className="font-bold text-blue-950">{envTaxDisplay}</span>
-                    </div>
-                    <div className="flex items-center justify-between px-2 py-1">
-                      <span className="text-slate-700 font-medium">Giảm VAT:</span>
-                      <span className="font-bold text-emerald-700">
-                        {String(activeTpl.vatReduction || '').trim() || 'Theo quy định hiện hành'}
-                      </span>
-                    </div>
-                  </div>
+                  )}
                 </div>
 
-                <div>
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4 pb-2 border-b border-blue-100">
-                    <div className="flex items-center gap-2.5">
-                      <span className="w-7 h-7 rounded-lg bg-blue-100 text-blue-900 border border-blue-200 font-bold text-sm flex items-center justify-center">
-                        B
-                      </span>
-                      <div>
-                        <h3 className="text-base font-bold text-blue-950">
-                          Thuế nhập khẩu ưu đãi đặc biệt theo Hiệp định FTA
-                        </h3>
-                        <p className="text-xs text-slate-600">
-                          Hiển thị <strong className="text-blue-900">{filteredFtaRows.length}</strong>{' '}
-                          hiệp định cho mã HS{' '}
-                          <span className="font-mono font-bold text-blue-800">
-                            {activeItem.hsCode}
-                          </span>
-                        </p>
-                      </div>
+                {viewLevel === 6 && results.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+                    <div className="text-xs font-bold text-slate-900">
+                      Danh sách mã HS chi tiết thuộc phân nhóm {sub6Digits} ({results.length} mã):
                     </div>
+                    <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white text-xs">
+                      {results.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5"
+                        >
+                          <div>
+                            <span className="font-mono font-bold text-blue-900 mr-2">
+                              {item.hsCode}
+                            </span>
+                            <span className="text-slate-800">
+                              {item.templateData?.descriptionVi || item.descriptionVi}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuery(item.hsCode);
+                              setSelectedHsId(item.id);
+                              runLookup({ q: item.hsCode });
+                            }}
+                            className="self-start sm:self-auto rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            Xem đầy đủ 8 số
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        value={ftaQuery}
-                        onChange={(e) => setFtaQuery(e.target.value)}
-                        placeholder="Lọc tên FTA, Form C/O, nước..."
-                        className="text-xs bg-blue-50/40 border border-blue-200 rounded-xl px-3 py-2 w-52 focus:outline-none focus:border-blue-600"
-                      />
-                      <select
-                        value={ftaRegion}
-                        onChange={(e) => setFtaRegion(e.target.value)}
-                        className="text-xs bg-blue-50/40 border border-blue-200 rounded-xl px-3 py-2 font-medium text-blue-950 focus:outline-none focus:border-blue-600"
+                {viewLevel === 8 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-slate-800 leading-relaxed">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="font-bold text-amber-950">
+                        Chính sách mặt hàng theo mã HS
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLegalModal({
+                            title: `Cơ sở pháp lý & Chính sách mã HS ${activeItem.hsCode}`,
+                            content: policyText,
+                          })
+                        }
+                        className="text-xs font-semibold text-blue-800 hover:underline"
                       >
-                        <option value="ALL">Tất cả khu vực / Hiệp định</option>
-                        <option value="CHINA">Trung Quốc (ACFTA / RCEP)</option>
-                        <option value="ASEAN">Nội khối ASEAN (ATIGA)</option>
-                        <option value="ASIA">Nhật Bản / Hàn Quốc / Ấn Độ</option>
-                        <option value="EU_UK">Châu Âu / Anh (EVFTA / UKVFTA)</option>
-                        <option value="CPTPP">Khối CPTPP</option>
-                      </select>
+                        Xem chi tiết chính sách
+                      </button>
                     </div>
+                    <p>{policyText}</p>
                   </div>
-
-                  <div className="overflow-x-auto border border-blue-200 rounded-xl">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="bg-blue-50/80 border-b border-blue-200 text-[11px] font-bold text-blue-950 uppercase tracking-wider">
-                          <th className="py-3 px-4">Hiệp định FTA</th>
-                          <th className="py-3 px-4">Đối tác áp dụng</th>
-                          <th className="py-3 px-4">Chứng từ C/O</th>
-                          <th className="py-3 px-4 text-center">Thuế suất</th>
-                          <th className="py-3 px-4">Cơ sở pháp lý</th>
-                          <th className="py-3 px-4">Tiêu chí xuất xứ</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-blue-100 text-xs">
-                        {filteredFtaRows.map((row) => (
-                          <tr key={row.agreement} className="hover:bg-blue-50/40">
-                            <td className="py-3 px-4 font-bold text-blue-950">{row.agreement}</td>
-                            <td className="py-3 px-4 text-slate-700">{row.partner}</td>
-                            <td className="py-3 px-4 font-mono text-slate-700">{row.coForm}</td>
-                            <td className="py-3 px-4 text-center font-mono font-bold text-emerald-700">
-                              {row.rate2026}
-                            </td>
-                            <td className="py-3 px-4 text-slate-700">{row.decree}</td>
-                            <td className="py-3 px-4 text-slate-600">{row.originRule}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                )}
               </div>
             </section>
+
+            {viewLevel === 8 && (
+              <>
+                <section className="scroll-mt-20">
+                  <div
+                    style={{ backgroundColor: '#1e3a8a' }}
+                    className="text-white rounded-t-2xl px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm border-b border-blue-800"
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <div className="px-3.5 py-1.5 rounded-xl bg-emerald-100 text-emerald-950 font-extrabold text-base tracking-wide shadow-xs shrink-0">
+                        MỤC I
+                      </div>
+                      <div>
+                        <h2 className="text-lg sm:text-xl font-bold tracking-tight">
+                          BIỂU THUẾ VÀ CHÍNH SÁCH XUẤT NHẬP KHẨU (
+                          {activeItem.country.nameVi.toUpperCase()})
+                        </h2>
+                        <p className="text-xs text-blue-100 mt-0.5">
+                          Áp dụng cho chiều{' '}
+                          <strong>{direction === 'IMPORT' ? 'Nhập khẩu' : 'Xuất khẩu'}</strong>
+                        </p>
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-950/70 border border-blue-400/30 text-xs font-semibold shrink-0">
+                      <span className="text-emerald-300">
+                        Quốc gia: {activeItem.country.nameVi} ({activeItem.country.code})
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className="bg-white rounded-b-2xl border-x border-b border-blue-200 p-5 sm:p-6 shadow-xs space-y-8">
+                    <div>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 pb-2 border-b border-blue-100">
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-7 h-7 rounded-lg bg-blue-100 text-blue-900 border border-blue-200 font-bold text-sm flex items-center justify-center">
+                            A
+                          </span>
+                          <div>
+                            <h3 className="text-base font-bold text-blue-950">
+                              Các mức thuế cơ bản áp dụng
+                            </h3>
+                            <p className="text-xs text-slate-600">
+                              Thuế NK ưu đãi (MFN), thuế NK thông thường, VAT và thuế xuất khẩu
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+                        <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-xs font-bold text-blue-950">
+                              Thuế NK Ưu đãi (MFN)
+                            </span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-800 text-white">
+                              MFN
+                            </span>
+                          </div>
+                          <div className="text-3xl font-extrabold text-blue-800 font-mono my-1 tabular-nums">
+                            {mfnDisplay}
+                          </div>
+                          <p className="text-[11px] text-slate-600">
+                            {activeTpl.nkMfnDoc
+                              ? `Văn bản: ${activeTpl.nkMfnDoc}`
+                              : 'Thuế suất nhập khẩu ưu đãi'}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border border-blue-200/80 bg-blue-50/30 p-4">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-xs font-bold text-blue-950">
+                              Thuế NK Thông thường
+                            </span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-900 border border-blue-200">
+                              NK TT
+                            </span>
+                          </div>
+                          <div className="text-3xl font-extrabold text-red-700 font-mono my-1 tabular-nums">
+                            {normalDisplay}
+                          </div>
+                          <p className="text-[11px] text-slate-600">
+                            {activeTpl.nkTtDoc
+                              ? `Văn bản: ${activeTpl.nkTtDoc}`
+                              : 'Áp dụng ngoài diện ưu đãi MFN'}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border border-blue-200/80 bg-white p-4">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-xs font-bold text-blue-950">
+                              Thuế Giá trị gia tăng
+                            </span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              VAT
+                            </span>
+                          </div>
+                          <div className="text-3xl font-extrabold text-blue-900 font-mono my-1 tabular-nums">
+                            {vatDisplay}
+                          </div>
+                          <p className="text-[11px] text-slate-600">
+                            {activeTpl.vatDoc
+                              ? `Văn bản: ${activeTpl.vatDoc}`
+                              : 'Thuế suất GTGT khâu nhập khẩu'}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border border-blue-200/80 bg-white p-4">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-xs font-bold text-blue-950">Thuế Xuất khẩu</span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                              XK
+                            </span>
+                          </div>
+                          <div className="text-3xl font-extrabold text-emerald-700 font-mono my-1 tabular-nums">
+                            {exportDisplay}
+                          </div>
+                          <p className="text-[11px] text-slate-600">
+                            {activeTpl.exportDoc
+                              ? `Văn bản: ${activeTpl.exportDoc}`
+                              : 'Thuế suất xuất khẩu áp dụng'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-blue-50/40 border border-blue-200/80 rounded-xl p-3.5 text-xs">
+                        <div className="flex items-center justify-between px-2 py-1 border-b sm:border-b-0 sm:border-r border-blue-200/70">
+                          <span className="text-slate-700 font-medium">Thuế TTĐB:</span>
+                          <span className="font-bold text-blue-950">{specialTaxDisplay}</span>
+                        </div>
+                        <div className="flex items-center justify-between px-2 py-1 border-b sm:border-b-0 sm:border-r border-blue-200/70">
+                          <span className="text-slate-700 font-medium">Thuế BVMT:</span>
+                          <span className="font-bold text-blue-950">{envTaxDisplay}</span>
+                        </div>
+                        <div className="flex items-center justify-between px-2 py-1">
+                          <span className="text-slate-700 font-medium">Giảm VAT:</span>
+                          <span className="font-bold text-emerald-700">
+                            {String(activeTpl.vatReduction || '').trim() ||
+                              'Theo quy định hiện hành'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4 pb-2 border-b border-blue-100">
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-7 h-7 rounded-lg bg-blue-100 text-blue-900 border border-blue-200 font-bold text-sm flex items-center justify-center">
+                            B
+                          </span>
+                          <div>
+                            <h3 className="text-base font-bold text-blue-950">
+                              Biểu thuế ưu đãi đặc biệt FTA
+                            </h3>
+                            <p className="text-xs text-slate-600">
+                              Tra cứu nhanh mức thuế ưu đãi đặc biệt theo từng hiệp định thương mại tự do
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={ftaQuery}
+                            onChange={(e) => setFtaQuery(e.target.value)}
+                            placeholder="Lọc FTA, C/O..."
+                            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                          />
+                          <select
+                            value={ftaRegion}
+                            onChange={(e) => setFtaRegion(e.target.value)}
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                          >
+                            <option value="ALL">Tất cả khu vực</option>
+                            <option value="CHINA">Trung Quốc / RCEP</option>
+                            <option value="ASEAN">ASEAN</option>
+                            <option value="ASIA">Châu Á khác</option>
+                            <option value="EU_UK">EU / Anh</option>
+                            <option value="CPTPP">CPTPP</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-700 uppercase">
+                              <th className="py-2.5 px-3">Hiệp định</th>
+                              <th className="py-2.5 px-3">Đối tác</th>
+                              <th className="py-2.5 px-3">Mẫu C/O</th>
+                              <th className="py-2.5 px-3 text-center">Thuế suất</th>
+                              <th className="py-2.5 px-3">Quy tắc xuất xứ</th>
+                              <th className="py-2.5 px-3">Văn bản</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredFtaRows.map((row) => (
+                              <tr key={row.agreement} className="hover:bg-slate-50/80">
+                                <td className="py-2.5 px-3 font-mono font-bold text-blue-950">
+                                  {row.agreement}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-700">{row.partner}</td>
+                                <td className="py-2.5 px-3 font-mono text-slate-700">
+                                  {row.coForm}
+                                </td>
+                                <td className="py-2.5 px-3 text-center font-mono font-bold text-emerald-700">
+                                  {row.rate2026}
+                                </td>
+                                <td className="py-2.5 px-3 font-mono text-slate-600">
+                                  {row.originRule}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">{row.decree}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </>
+            )}
           </div>
         )}
       </main>
-
-      {toastMsg && (
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-xl border border-slate-700 text-sm">
-          <span className="w-2 h-2 rounded-full bg-emerald-400" />
-          <span>{toastMsg}</span>
-        </div>
-      )}
-
-      {legalModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full border border-slate-200 shadow-2xl overflow-hidden">
-            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between">
-              <h3 className="font-bold text-base">{legalModal.title}</h3>
-              <button
-                type="button"
-                onClick={() => setLegalModal(null)}
-                className="text-slate-300 hover:text-white text-xs font-semibold px-2 py-1"
-              >
-                Đóng
-              </button>
-            </div>
-            <div className="p-6 text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
-              {legalModal.content}
-            </div>
-            <div className="bg-slate-50 px-5 py-3 border-t border-slate-200 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setLegalModal(null)}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-xl transition"
-              >
-                Đóng cửa sổ
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

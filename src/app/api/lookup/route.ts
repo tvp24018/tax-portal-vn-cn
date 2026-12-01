@@ -1,121 +1,125 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
-import { getCurrentUser } from '@/lib/auth';
-import { Direction, Role, UserStatus } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
 
-export async function GET(req: NextRequest) {
+const globalForPrisma = globalThis as unknown as {
+  prisma?: PrismaClient;
+};
+
+const prisma =
+  globalForPrisma.prisma ??
+  new PrismaClient({
+    log: process.env.NODE_ENV === 'development' ? ['error', 'warn'] : ['error'],
+  });
+
+if (process.env.NODE_ENV !== 'production') {
+  globalForPrisma.prisma = prisma;
+}
+
+
+export async function GET(request: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
-    const countryCode = (searchParams.get('country') || 'VN').toUpperCase();
-    const rawDirection = (searchParams.get('direction') || 'IMPORT').toUpperCase();
-    const direction: Direction =
-      rawDirection === 'EXPORT' ? Direction.EXPORT : Direction.IMPORT;
+    const { searchParams } = new URL(request.url);
+
+    const rawCountry = (searchParams.get('country') || 'VN').trim().toUpperCase();
+    const country = rawCountry === 'CN' ? 'CN' : 'VN';
+
+    const rawDirection = (searchParams.get('direction') || 'IMPORT').trim().toUpperCase();
+    const direction = rawDirection === 'EXPORT' ? 'EXPORT' : 'IMPORT';
+
     const q = (searchParams.get('q') || '').trim();
 
-    const currentUser = await getCurrentUser();
-
-    // Trường hợp 1: Đã đăng nhập — kiểm tra trạng thái, ngày hết hạn và quyền thị trường
-    if (currentUser) {
-      if (currentUser.status !== UserStatus.ACTIVE) {
-        return NextResponse.json(
-          { error: `Tài khoản đang ở trạng thái ${currentUser.status}. Không thể tra cứu.` },
-          { status: 403 }
-        );
-      }
-
-      if (currentUser.validUntil && new Date(currentUser.validUntil) < new Date()) {
-        return NextResponse.json(
-          { error: 'Tài khoản đã hết hạn sử dụng. Vui lòng liên hệ gia hạn.' },
-          { status: 403 }
-        );
-      }
-
-      const isSuperAdmin = currentUser.role === Role.SUPER_ADMIN;
-      const allowedList =
-        currentUser.allowedCountries && currentUser.allowedCountries.length > 0
-          ? currentUser.allowedCountries.map((c) => c.toUpperCase())
-          : ['VN', 'CN'];
-
-      if (!isSuperAdmin && !allowedList.includes(countryCode)) {
-        return NextResponse.json(
-          {
-            error: `Tài khoản của bạn chưa được cấp quyền tra cứu thị trường ${countryCode}.`,
-          },
-          { status: 403 }
-        );
-      }
-
-      const items = await prisma.hsCode.findMany({
-        where: {
-          countryCode,
-          ...(q
-            ? {
-                OR: [
-                  { hsCode: { contains: q, mode: 'insensitive' } },
-                  { descriptionVi: { contains: q, mode: 'insensitive' } },
-                  { descriptionEn: { contains: q, mode: 'insensitive' } },
-                ],
-              }
-            : {}),
-        },
-        include: {
-          country: true,
-          taxRates: {
-            where: { direction },
-            orderBy: { effectiveAt: 'desc' },
-          },
-        },
-        take: 25,
-        orderBy: { hsCode: 'asc' },
-      });
-
-      return NextResponse.json({
-        data: items,
-        meta: { countryCode, direction, query: q, count: items.length },
-      });
-    }
-
-    // Trường hợp 2: Khách chưa đăng nhập
-    const allowedCountries = ['VN', 'CN'];
-    if (!allowedCountries.includes(countryCode)) {
+    if (!q) {
       return NextResponse.json(
-        { error: 'Thị trường chưa được hỗ trợ. Hiện chỉ hỗ trợ VN và CN.' },
+        { error: 'Vui lòng nhập mã HS hoặc tên sản phẩm cần tra cứu.' },
         { status: 400 }
       );
     }
 
-    const items = await prisma.hsCode.findMany({
-      where: {
-        countryCode,
-        ...(q
-          ? {
-              OR: [
-                { hsCode: { contains: q, mode: 'insensitive' } },
-                { descriptionVi: { contains: q, mode: 'insensitive' } },
-                { descriptionEn: { contains: q, mode: 'insensitive' } },
-              ],
-            }
-          : {}),
-      },
+    const normalizedCode = q.replace(/[\s.]/g, '');
+    const digitsOnly = q.replace(/\D+/g, '');
+    const isPureCodeQuery = /^\d+$/.test(normalizedCode) && digitsOnly.length >= 2;
+
+    const whereClause = isPureCodeQuery
+      ? {
+          countryCode: country,
+          hsCode: {
+            startsWith: digitsOnly,
+          },
+        }
+      : {
+          countryCode: country,
+          OR: [
+            {
+              hsCode: {
+                contains: normalizedCode || q,
+                mode: 'insensitive' as const,
+              },
+            },
+            {
+              descriptionVi: {
+                contains: q,
+                mode: 'insensitive' as const,
+              },
+            },
+            {
+              descriptionEn: {
+                contains: q,
+                mode: 'insensitive' as const,
+              },
+            },
+          ],
+        };
+
+    // Khi gõ 4 số hoặc 6 số, lấy nhiều bản ghi hơn để có đủ dữ liệu phân nhóm / danh sách mã 8 số con
+    const takeLimit =
+      digitsOnly.length === 4 ? 60 : digitsOnly.length === 6 ? 60 : 30;
+
+    const rows = await prisma.hsCode.findMany({
+      where: whereClause,
       include: {
         country: true,
         taxRates: {
-          where: { direction },
-          orderBy: { effectiveAt: 'desc' },
+          where: {
+            direction,
+          },
         },
       },
-      take: 25,
-      orderBy: { hsCode: 'asc' },
+      orderBy: {
+        hsCode: 'asc',
+      },
+      take: takeLimit,
     });
 
+    // Nếu lọc theo direction không trả về taxRates nào (do dữ liệu chỉ gắn một chiều), fallback lấy tất cả taxRates của mã
+    const data = await Promise.all(
+      rows.map(async (item) => {
+        if (item.taxRates && item.taxRates.length > 0) {
+          return item;
+        }
+        const allRates = await prisma.taxRate.findMany({
+          where: { hsCodeId: item.id },
+        });
+        return {
+          ...item,
+          taxRates: allRates,
+        };
+      })
+    );
+
     return NextResponse.json({
-      data: items,
-      meta: { countryCode, direction, query: q, count: items.length },
+      data,
+      meta: {
+        country,
+        direction,
+        query: q,
+        digitsLength: digitsOnly.length,
+        total: data.length,
+      },
     });
-  } catch (err) {
-    console.error('Lookup error:', err);
+  } catch (error) {
+    console.error('Lỗi tại GET /api/lookup:', error);
     return NextResponse.json(
-      { error: 'Có lỗi xảy ra khi truy vấn dữ liệu biểu thuế.' },
+      { error: 'Đã xảy ra lỗi khi truy vấn dữ liệu biểu thuế.' },
       { status: 500 }
     );
   }

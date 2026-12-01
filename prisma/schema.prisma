@@ -143,3 +143,20 @@ model AuditLog {
   @@index([actorEmail])
   @@index([action])
 }
+
+model HsFeedback {
+  id           String   @id @default(cuid())npx prisma generate
+  countryCode  String   @default("VN")
+  direction    String?
+  hsCode       String?
+  queryText    String?
+  issueType    String   // WRONG_DATA | MISSING_DATA | WRONG_TAX | OTHER
+  description  String
+  contactEmail String?
+  status       String   @default("PENDING") // PENDING | RESOLVED
+  isRead       Boolean  @default(false)
+  resolvedAt   DateTime?
+  resolvedBy   String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}

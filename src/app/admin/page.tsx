@@ -33,7 +33,24 @@ type AdminTab =
   | 'report'
   | 'members'
   | 'home_members'
-  | 'audit_logs';
+  | 'audit_logs'
+  | 'feedback';
+
+export interface HsFeedbackRecord {
+  id: string;
+  countryCode: string;
+  direction: string | null;
+  hsCode: string | null;
+  queryText: string | null;
+  issueType: string;
+  description: string;
+  contactEmail: string | null;
+  status: 'PENDING' | 'RESOLVED' | string;
+  isRead: boolean;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  createdAt: string;
+}
 
 const EMPTY_TRAFFIC: DashboardTrafficStats = {
   totalVisits: 0,
@@ -43,6 +60,13 @@ const EMPTY_TRAFFIC: DashboardTrafficStats = {
   currentMonthLabel: '',
   dailyItems: [],
   monthlyRows: [],
+};
+
+const ISSUE_TYPE_LABELS: Record<string, string> = {
+  WRONG_DATA: 'Thông tin bị sai',
+  MISSING_DATA: 'Thiếu dữ liệu',
+  WRONG_TAX: 'Thuế suất / FTA / chính sách',
+  OTHER: 'Góp ý khác',
 };
 
 const NAV_ITEMS: { id: AdminTab; label: string; desc: string }[] = [
@@ -56,7 +80,19 @@ const NAV_ITEMS: { id: AdminTab; label: string; desc: string }[] = [
     label: 'Lịch sử hoạt động',
     desc: 'Tra cứu, chỉnh sửa & backlog kiểm tra',
   },
+  {
+    id: 'feedback',
+    label: 'Xử lí phản ánh',
+    desc: 'Tiếp nhận, đọc & đánh dấu đã xử lý',
+  },
 ];
+
+function formatDateTimeVi(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('vi-VN');
+}
 
 export default function AdminPortalPage() {
   const [authChecking, setAuthChecking] = useState(true);
@@ -89,6 +125,14 @@ export default function AdminPortalPage() {
   const [logDateFrom, setLogDateFrom] = useState('');
   const [logDateTo, setLogDateTo] = useState('');
 
+  // Feedback management state
+  const [feedbacks, setFeedbacks] = useState<HsFeedbackRecord[]>([]);
+  const [loadingFeedbacks, setLoadingFeedbacks] = useState(false);
+  const [feedbackFilter, setFeedbackFilter] = useState<'ALL' | 'PENDING' | 'RESOLVED'>('ALL');
+  const [pendingFeedbackCount, setPendingFeedbackCount] = useState(0);
+  const [unreadFeedbackCount, setUnreadFeedbackCount] = useState(0);
+  const [selectedFeedback, setSelectedFeedback] = useState<HsFeedbackRecord | null>(null);
+
   const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
 
   const resetSessionData = useCallback(() => {
@@ -96,6 +140,10 @@ export default function AdminPortalPage() {
     setCurrentUser(null);
     setUsers([]);
     setAuditLogs([]);
+    setFeedbacks([]);
+    setPendingFeedbackCount(0);
+    setUnreadFeedbackCount(0);
+    setSelectedFeedback(null);
     setTrafficStats(EMPTY_TRAFFIC);
     setTotalHsCodes(0);
     setLoginPassword('');
@@ -139,6 +187,28 @@ export default function AdminPortalPage() {
       setLoadingLogs(false);
     },
     [logCategoryFilter, logSearch, logDateFrom, logDateTo]
+  );
+
+  const loadFeedbacks = useCallback(
+    async (filter: 'ALL' | 'PENDING' | 'RESOLVED' = feedbackFilter) => {
+      setLoadingFeedbacks(true);
+      try {
+        const res = await fetch(`/api/feedback?status=${filter}`, { cache: 'no-store' });
+        const json = await res.json();
+        if (res.ok && Array.isArray(json.data)) {
+          setFeedbacks(json.data);
+          if (json.stats) {
+            setPendingFeedbackCount(Number(json.stats.pendingCount || 0));
+            setUnreadFeedbackCount(Number(json.stats.unreadCount || 0));
+          }
+        }
+      } catch {
+        // ignore network error
+      } finally {
+        setLoadingFeedbacks(false);
+      }
+    },
+    [feedbackFilter]
   );
 
   const loadHsCodeCount = useCallback(async () => {
@@ -192,9 +262,10 @@ export default function AdminPortalPage() {
         loadHsCodeCount(),
         loadTrafficStats(range),
         loadAuditLogs(),
+        loadFeedbacks(feedbackFilter),
       ]);
     },
-    [dayRange, loadUsers, loadHsCodeCount, loadTrafficStats, loadAuditLogs]
+    [dayRange, loadUsers, loadHsCodeCount, loadTrafficStats, loadAuditLogs, loadFeedbacks, feedbackFilter]
   );
 
   useEffect(() => {
@@ -214,6 +285,82 @@ export default function AdminPortalPage() {
       active = false;
     };
   }, [refreshWorkspace]);
+
+  async function handleMarkFeedbackRead(item: HsFeedbackRecord) {
+    setSelectedFeedback(item);
+    if (item.isRead) return;
+    try {
+      const res = await fetch(`/api/feedback/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isRead: true }),
+      });
+      if (res.ok) {
+        setSelectedFeedback({ ...item, isRead: true });
+        await loadFeedbacks(feedbackFilter);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleToggleFeedbackResolved(item: HsFeedbackRecord) {
+    setBannerMsg('');
+    setErrorMsg('');
+    const nextStatus = item.status === 'RESOLVED' ? 'PENDING' : 'RESOLVED';
+    try {
+      const res = await fetch(`/api/feedback/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: nextStatus,
+          isRead: true,
+          resolvedBy: currentUser?.email || 'tvp24018@gmail.com',
+        }),
+      });
+      if (!res.ok) {
+        setErrorMsg('Không thể cập nhật trạng thái phản ánh.');
+        return;
+      }
+      await recordAuditLog({
+        action: 'UPDATE_FEEDBACK_STATUS',
+        category: 'CHINH_SUA',
+        target: item.hsCode || item.queryText || item.id,
+        summary:
+          nextStatus === 'RESOLVED'
+            ? `Đánh dấu đã xử lý xong phản ánh (${item.hsCode || item.id})`
+            : `Mở lại phản ánh về trạng thái chờ xử lý (${item.hsCode || item.id})`,
+      });
+      setBannerMsg(
+        nextStatus === 'RESOLVED'
+          ? 'Đã đánh dấu phản ánh là ĐÃ XỬ LÝ XONG.'
+          : 'Đã chuyển phản ánh về trạng thái CHỜ XỬ LÝ.'
+      );
+      await loadFeedbacks(feedbackFilter);
+      setSelectedFeedback((prev) =>
+        prev && prev.id === item.id ? { ...prev, status: nextStatus, isRead: true } : prev
+      );
+    } catch {
+      setErrorMsg('Lỗi kết nối khi cập nhật phản ánh.');
+    }
+  }
+
+  async function handleDeleteFeedback(id: string) {
+    setBannerMsg('');
+    setErrorMsg('');
+    try {
+      const res = await fetch(`/api/feedback/${id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        setErrorMsg('Không thể xóa phản ánh.');
+        return;
+      }
+      if (selectedFeedback?.id === id) setSelectedFeedback(null);
+      setBannerMsg('Đã xóa phản ánh.');
+      await loadFeedbacks(feedbackFilter);
+    } catch {
+      setErrorMsg('Lỗi kết nối khi xóa phản ánh.');
+    }
+  }
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -533,7 +680,12 @@ export default function AdminPortalPage() {
             <nav className="space-y-1.5" aria-label="Điều hướng quản trị">
               {NAV_ITEMS.map((item) => {
                 const active = activeTab === item.id;
-                const badge = item.id === 'home_members' && pendingCount > 0 ? pendingCount : undefined;
+                const badge =
+                  item.id === 'home_members' && pendingCount > 0
+                    ? pendingCount
+                    : item.id === 'feedback' && pendingFeedbackCount > 0
+                    ? pendingFeedbackCount
+                    : undefined;
                 return (
                   <button
                     key={item.id}
@@ -548,6 +700,8 @@ export default function AdminPortalPage() {
                         void loadTrafficStats(dayRange);
                       } else if (item.id === 'audit_logs') {
                         void loadAuditLogs();
+                      } else if (item.id === 'feedback') {
+                        void loadFeedbacks(feedbackFilter);
                       } else if (item.id === 'report') {
                         void recordAuditLog({
                           action: 'VIEW_HS_REPORT',
@@ -671,10 +825,14 @@ export default function AdminPortalPage() {
                     summary: `Làm mới dữ liệu tại mục "${currentTabMeta?.label || activeTab}"`,
                   });
                 }}
-                disabled={loadingUsers || loadingLogs}
+                disabled={loadingUsers || loadingLogs || loadingFeedbacks}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold transition shadow-xs disabled:opacity-50"
               >
-                <span>{loadingUsers || loadingLogs ? 'Đang tải...' : 'Làm mới dữ liệu'}</span>
+                <span>
+                  {loadingUsers || loadingLogs || loadingFeedbacks
+                    ? 'Đang tải...'
+                    : 'Làm mới dữ liệu'}
+                </span>
               </button>
             </div>
           </section>
@@ -745,6 +903,186 @@ export default function AdminPortalPage() {
               onDateToChange={setLogDateTo}
               onFilterSubmit={loadAuditLogs}
             />
+          )}
+
+          {activeTab === 'feedback' && (
+            <section className="space-y-4">
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Danh sách phản ánh ({pendingFeedbackCount} chờ xử lý • {unreadFeedbackCount} chưa đọc)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Bấm vào phản ánh để đọc chi tiết &amp; đánh dấu đã đọc; tích ô vuông hoặc bấm nút để đánh dấu đã xử lý xong.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {(['ALL', 'PENDING', 'RESOLVED'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => {
+                        setFeedbackFilter(st);
+                        void loadFeedbacks(st);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg font-semibold border transition ${
+                        feedbackFilter === st
+                          ? 'bg-blue-900 text-white border-blue-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {st === 'ALL' ? 'Tất cả' : st === 'PENDING' ? 'Chờ xử lý' : 'Đã xử lý xong'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+                {loadingFeedbacks ? (
+                  <div className="py-8 text-center text-xs text-slate-500">
+                    Đang tải danh sách phản ánh...
+                  </div>
+                ) : feedbacks.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500">
+                    Chưa có phản ánh nào trong bộ lọc này.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                          <th className="py-2.5 px-3">Xong</th>
+                          <th className="py-2.5 px-3">Mã HS / Từ khóa</th>
+                          <th className="py-2.5 px-3">Loại</th>
+                          <th className="py-2.5 px-3">Nội dung phản ánh</th>
+                          <th className="py-2.5 px-3">Trạng thái</th>
+                          <th className="py-2.5 px-3">Thời gian</th>
+                          <th className="py-2.5 px-3 text-right">Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {feedbacks.map((item) => {
+                          const isResolved = item.status === 'RESOLVED';
+                          return (
+                            <tr
+                              key={item.id}
+                              onClick={() => void handleMarkFeedbackRead(item)}
+                              className={`cursor-pointer transition ${
+                                !item.isRead
+                                  ? 'bg-amber-50/60 hover:bg-amber-50'
+                                  : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="checkbox"
+                                  checked={isResolved}
+                                  onChange={() => void handleToggleFeedbackResolved(item)}
+                                  aria-label="Đánh dấu đã xử lý xong"
+                                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                                />
+                              </td>
+                              <td className="py-3 px-3 font-mono">
+                                <div className="font-bold text-blue-950">
+                                  {item.hsCode || item.queryText || '—'}
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  {item.countryCode} • {item.direction || 'IMPORT'}
+                                </div>
+                              </td>
+                              <td className="py-3 px-3">
+                                <span className="inline-block rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-800">
+                                  {ISSUE_TYPE_LABELS[item.issueType] || item.issueType}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 max-w-md">
+                                <div className="line-clamp-2 font-medium text-slate-800">
+                                  {item.description}
+                                </div>
+                                {!item.isRead && (
+                                  <span className="inline-block mt-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                    Mới - Chưa đọc
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3">
+                                {isResolved ? (
+                                  <span className="inline-block rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                                    Đã xử lý xong
+                                  </span>
+                                ) : (
+                                  <span className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                                    Chờ xử lý
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3 font-mono text-[11px] text-slate-500">
+                                {formatDateTimeVi(item.createdAt)}
+                              </td>
+                              <td
+                                className="py-3 px-3 text-right space-x-2"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleFeedbackResolved(item)}
+                                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                                >
+                                  {isResolved ? 'Mở lại' : 'Đã xử lý xong'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteFeedback(item.id)}
+                                  className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                                >
+                                  Xóa
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {selectedFeedback && (
+                <div className="bg-white rounded-2xl border border-blue-200 p-5 shadow-xs space-y-3 text-xs">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <div>
+                      <h4 className="text-sm font-bold text-blue-950">
+                        Chi tiết phản ánh —{' '}
+                        {selectedFeedback.hsCode || selectedFeedback.queryText || 'Chung'}
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        Gửi lúc: {formatDateTimeVi(selectedFeedback.createdAt)}
+                        {selectedFeedback.contactEmail
+                          ? ` • Email liên hệ: ${selectedFeedback.contactEmail}`
+                          : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFeedback(null)}
+                      className="rounded-lg px-2.5 py-1 font-semibold text-slate-500 hover:bg-slate-100"
+                    >
+                      Đóng
+                    </button>
+                  </div>
+                  <p className="text-slate-800 leading-relaxed whitespace-pre-line bg-slate-50 rounded-xl p-3.5 border border-slate-200">
+                    {selectedFeedback.description}
+                  </p>
+                  {selectedFeedback.status === 'RESOLVED' && (
+                    <p className="text-[11px] text-emerald-700 font-semibold">
+                      Đã xử lý xong bởi {selectedFeedback.resolvedBy || currentUser.email} lúc{' '}
+                      {formatDateTimeVi(selectedFeedback.resolvedAt)}
+                    </p>
+                  )}
+                </div>
+              )}
+            </section>
           )}
         </main>
       </div>

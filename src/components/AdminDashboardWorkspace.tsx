@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import AdminHsTemplateManager from '@/components/AdminHsTemplateManager';
 import AdminHsReportTab from '@/components/AdminHsReportTab';
 
@@ -25,13 +25,37 @@ export interface AdminDashboardMetrics {
   recentUsers: RecentUserRow[];
 }
 
+export interface HsFeedbackItem {
+  id: string;
+  countryCode: string;
+  direction: string | null;
+  hsCode: string | null;
+  queryText: string | null;
+  issueType: string;
+  description: string;
+  contactEmail: string | null;
+  status: 'PENDING' | 'RESOLVED' | string;
+  isRead: boolean;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  createdAt: string;
+}
+
 interface AdminDashboardWorkspaceProps {
   currentUserEmail: string;
   currentUserRole: string;
   metrics: AdminDashboardMetrics;
 }
 
-type AdminTabKey = 'dashboard' | 'hs-template' | 'hs-report' | 'users' | 'traffic';
+type AdminTabKey =
+  | 'dashboard'
+  | 'hs-template'
+  | 'hs-report'
+  | 'users'
+  | 'member-home'
+  | 'activity-logs'
+  | 'feedback'
+  | 'traffic';
 
 const DAILY_SERIES_BY_RANGE: Record<
   '7d' | '14d' | '30d',
@@ -91,6 +115,13 @@ const MONTHLY_TRAFFIC_2026 = [
   { month: 'T11/2026', visits: 94610, dailyAvg: 3154, delta: '+9.5%' },
 ];
 
+const ISSUE_TYPE_LABELS: Record<string, string> = {
+  WRONG_DATA: 'Thông tin bị sai',
+  MISSING_DATA: 'Thiếu dữ liệu',
+  WRONG_TAX: 'Thuế suất / FTA / chính sách',
+  OTHER: 'Góp ý khác',
+};
+
 function formatInt(n: number): string {
   return new Intl.NumberFormat('en-US').format(n);
 }
@@ -100,6 +131,13 @@ function formatDateVi(iso: string | null): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
   return d.toLocaleDateString('vi-VN');
+}
+
+function formatDateTimeVi(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('vi-VN');
 }
 
 export default function AdminDashboardWorkspace({
@@ -112,11 +150,100 @@ export default function AdminDashboardWorkspace({
   const [dayRange, setDayRange] = useState<'7d' | '14d' | '30d'>('14d');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  // State quản lý phản ánh của Super Admin
+  const [feedbacks, setFeedbacks] = useState<HsFeedbackItem[]>([]);
+  const [feedbackFilter, setFeedbackFilter] = useState<'ALL' | 'PENDING' | 'RESOLVED'>('ALL');
+  const [loadingFeedback, setLoadingFeedback] = useState(false);
+  const [pendingFeedbackCount, setPendingFeedbackCount] = useState(0);
+  const [unreadFeedbackCount, setUnreadFeedbackCount] = useState(0);
+  const [selectedFeedback, setSelectedFeedback] = useState<HsFeedbackItem | null>(null);
+
+  const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     window.setTimeout(() => {
       setToastMsg((prev) => (prev === msg ? null : prev));
     }, 2600);
+  }, []);
+
+  const loadFeedbacks = useCallback(async (filter: 'ALL' | 'PENDING' | 'RESOLVED' = 'ALL') => {
+    setLoadingFeedback(true);
+    try {
+      const params = new URLSearchParams({ status: filter });
+      const res = await fetch(`/api/feedback?${params.toString()}`, { cache: 'no-store' });
+      const json = await res.json();
+      if (res.ok && Array.isArray(json.data)) {
+        setFeedbacks(json.data);
+        if (json.stats) {
+          setPendingFeedbackCount(Number(json.stats.pendingCount || 0));
+          setUnreadFeedbackCount(Number(json.stats.unreadCount || 0));
+        }
+      }
+    } catch {
+      // ignore network error
+    } finally {
+      setLoadingFeedback(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadFeedbacks(feedbackFilter);
+  }, [loadFeedbacks, feedbackFilter]);
+
+  const handleMarkRead = async (item: HsFeedbackItem) => {
+    if (item.isRead) return;
+    try {
+      const res = await fetch(`/api/feedback/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isRead: true }),
+      });
+      if (res.ok) {
+        await loadFeedbacks(feedbackFilter);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleToggleResolved = async (item: HsFeedbackItem) => {
+    const nextStatus = item.status === 'RESOLVED' ? 'PENDING' : 'RESOLVED';
+    try {
+      const res = await fetch(`/api/feedback/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: nextStatus,
+          isRead: true,
+          resolvedBy: currentUserEmail,
+        }),
+      });
+      if (res.ok) {
+        showToast(
+          nextStatus === 'RESOLVED'
+            ? 'Đã đánh dấu phản ánh là ĐÃ XỬ LÝ XONG.'
+            : 'Đã chuyển phản ánh về trạng thái CHỜ XỬ LÝ.'
+        );
+        await loadFeedbacks(feedbackFilter);
+        setSelectedFeedback((prev) =>
+          prev && prev.id === item.id ? { ...prev, status: nextStatus, isRead: true } : prev
+        );
+      }
+    } catch {
+      showToast('Không thể cập nhật trạng thái phản ánh.');
+    }
+  };
+
+  const handleDeleteFeedback = async (id: string) => {
+    try {
+      const res = await fetch(`/api/feedback/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        showToast('Đã xóa phản ánh.');
+        if (selectedFeedback?.id === id) setSelectedFeedback(null);
+        await loadFeedbacks(feedbackFilter);
+      }
+    } catch {
+      showToast('Không thể xóa phản ánh.');
+    }
   };
 
   const activeRatio = useMemo(() => {
@@ -147,6 +274,7 @@ export default function AdminDashboardWorkspace({
     key: AdminTabKey;
     title: string;
     subtitle: string;
+    badge?: number;
   }> = [
     {
       key: 'dashboard',
@@ -169,15 +297,25 @@ export default function AdminDashboardWorkspace({
       subtitle: 'Trạng thái tài khoản & quyền hạn',
     },
     {
-      key: 'traffic',
-      title: 'Phân tích lượt truy cập',
-      subtitle: 'Tổng lượt, theo ngày & theo tháng',
+      key: 'member-home',
+      title: 'Quản trị trang chủ thành viên',
+      subtitle: 'Duyệt & gửi thông báo',
+    },
+    {
+      key: 'activity-logs',
+      title: 'Lịch sử hoạt động',
+      subtitle: 'Tra cứu, chỉnh sửa & backlog kiểm tra',
+    },
+    {
+      key: 'feedback',
+      title: 'Xử lí phản ánh',
+      subtitle: 'Tiếp nhận, đọc & đánh dấu đã xử lý',
+      badge: pendingFeedbackCount,
     },
   ];
 
   return (
     <div className="bg-slate-50 text-slate-900 min-h-screen flex flex-col">
-      {/* Thanh thông báo nổi */}
       {toastMsg && (
         <div className="fixed bottom-5 right-5 z-50 max-w-sm bg-blue-950 text-white border border-blue-700 rounded-xl px-4 py-3 shadow-xl flex items-center gap-3">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0" />
@@ -185,7 +323,6 @@ export default function AdminDashboardWorkspace({
         </div>
       )}
 
-      {/* Thanh điều hướng trên cùng (Mobile & Tablet) */}
       <header className="lg:hidden sticky top-0 z-30 bg-blue-950 text-white px-4 py-3 flex items-center justify-between border-b border-blue-800">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-emerald-500 text-blue-950 font-extrabold flex items-center justify-center text-xs">
@@ -206,7 +343,6 @@ export default function AdminDashboardWorkspace({
         </button>
       </header>
 
-      {/* Lớp nền mờ khi mở sidebar trên màn hình nhỏ */}
       {mobileMenuOpen && (
         <div
           onClick={() => setMobileMenuOpen(false)}
@@ -214,16 +350,13 @@ export default function AdminDashboardWorkspace({
         />
       )}
 
-      {/* Khung bố cục chính */}
       <div className="flex-1 flex flex-col lg:flex-row max-w-[1440px] w-full mx-auto">
-        {/* Sidebar bên trái */}
         <aside
           className={`fixed lg:static inset-y-0 left-0 z-40 w-72 shrink-0 bg-blue-950 text-white flex flex-col justify-between transform transition-transform duration-200 ease-out ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
           }`}
         >
           <div className="p-5 space-y-6">
-            {/* Thương hiệu */}
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-emerald-500 text-blue-950 font-extrabold flex items-center justify-center text-sm shadow-sm">
@@ -247,7 +380,6 @@ export default function AdminDashboardWorkspace({
               </button>
             </div>
 
-            {/* Thông tin tài khoản quản trị đang đăng nhập */}
             <div className="rounded-xl bg-blue-900/70 border border-blue-800 p-3.5">
               <div className="text-xs font-semibold text-white truncate">{currentUserEmail}</div>
               <div className="mt-2 flex items-center gap-2">
@@ -258,7 +390,6 @@ export default function AdminDashboardWorkspace({
               </div>
             </div>
 
-            {/* Danh sách điều hướng */}
             <nav className="space-y-1.5" aria-label="Điều hướng quản trị">
               {navItems.map((item) => {
                 const isActive = activeTab === item.key;
@@ -269,6 +400,7 @@ export default function AdminDashboardWorkspace({
                     onClick={() => {
                       setActiveTab(item.key);
                       setMobileMenuOpen(false);
+                      if (item.key === 'feedback') loadFeedbacks(feedbackFilter);
                     }}
                     className={`w-full text-left px-3.5 py-2.5 rounded-xl transition flex items-center justify-between ${
                       isActive
@@ -277,8 +409,15 @@ export default function AdminDashboardWorkspace({
                     }`}
                   >
                     <div>
-                      <div className={`text-xs ${isActive ? 'font-bold' : 'font-semibold'}`}>
-                        {item.title}
+                      <div className="flex items-center gap-2">
+                        <span className={`text-xs ${isActive ? 'font-bold' : 'font-semibold'}`}>
+                          {item.title}
+                        </span>
+                        {typeof item.badge === 'number' && item.badge > 0 && (
+                          <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-slate-950">
+                            {item.badge}
+                          </span>
+                        )}
                       </div>
                       <div
                         className={`text-[11px] ${
@@ -295,7 +434,6 @@ export default function AdminDashboardWorkspace({
             </nav>
           </div>
 
-          {/* Chân sidebar */}
           <div className="p-5 border-t border-blue-900 space-y-2">
             <a
               href="/"
@@ -313,11 +451,272 @@ export default function AdminDashboardWorkspace({
           </div>
         </aside>
 
-        {/* Nội dung chính */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 space-y-6">
+          {activeTab === 'hs-template' && <AdminHsTemplateManager />}
+
+          {activeTab === 'hs-report' && <AdminHsReportTab />}
+
+          {activeTab === 'feedback' && (
+            <section className="space-y-5">
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <span className="inline-block px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-900 border border-amber-200 uppercase">
+                    Tiếp nhận phản ánh người dùng
+                  </span>
+                  <h1 className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900">
+                    Xử Lí Phản Ánh Thông Tin Sai / Thiếu
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                    Chưa đọc: <strong className="text-rose-700">{unreadFeedbackCount}</strong> • Chờ xử
+                    lý: <strong className="text-amber-700">{pendingFeedbackCount}</strong>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {(['ALL', 'PENDING', 'RESOLVED'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setFeedbackFilter(st)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+                        feedbackFilter === st
+                          ? 'bg-blue-900 text-white border-blue-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {st === 'ALL'
+                        ? 'Tất cả'
+                        : st === 'PENDING'
+                        ? 'Chờ xử lý'
+                        : 'Đã xử lý xong'}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => loadFeedbacks(feedbackFilter)}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700"
+                  >
+                    Tải lại
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
+                {loadingFeedback ? (
+                  <div className="py-10 text-center text-xs text-slate-500">
+                    Đang tải danh sách phản ánh...
+                  </div>
+                ) : feedbacks.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-500">
+                    Chưa có phản ánh nào trong mục này.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                          <th className="py-2.5 px-3">Xong</th>
+                          <th className="py-2.5 px-3">Mã HS / Từ khóa</th>
+                          <th className="py-2.5 px-3">Loại</th>
+                          <th className="py-2.5 px-3">Nội dung phản ánh</th>
+                          <th className="py-2.5 px-3">Trạng thái</th>
+                          <th className="py-2.5 px-3">Thời gian</th>
+                          <th className="py-2.5 px-3 text-right">Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {feedbacks.map((item) => {
+                          const isResolved = item.status === 'RESOLVED';
+                          return (
+                            <tr
+                              key={item.id}
+                              onClick={() => {
+                                setSelectedFeedback(item);
+                                handleMarkRead(item);
+                              }}
+                              className={`cursor-pointer transition ${
+                                !item.isRead
+                                  ? 'bg-amber-50/50 hover:bg-amber-50'
+                                  : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <td
+                                className="py-3 px-3"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isResolved}
+                                  onChange={() => handleToggleResolved(item)}
+                                  aria-label={`Đánh dấu đã xử lý phản ánh ${item.id}`}
+                                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                                />
+                              </td>
+                              <td className="py-3 px-3 font-mono">
+                                <div className="font-bold text-blue-950">
+                                  {item.hsCode || item.queryText || '—'}
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  {item.countryCode} • {item.direction || 'IMPORT'}
+                                </div>
+                              </td>
+                              <td className="py-3 px-3">
+                                <span className="inline-block rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-800">
+                                  {ISSUE_TYPE_LABELS[item.issueType] || item.issueType}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 max-w-md">
+                                <div className="line-clamp-2 text-slate-800 font-medium">
+                                  {item.description}
+                                </div>
+                                {!item.isRead && (
+                                  <span className="inline-block mt-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                    Mới - Chưa đọc
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3">
+                                {isResolved ? (
+                                  <span className="inline-block rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                                    Đã xử lý
+                                  </span>
+                                ) : (
+                                  <span className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                                    Chờ xử lý
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3 font-mono text-[11px] text-slate-500">
+                                {formatDateTimeVi(item.createdAt)}
+                              </td>
+                              <td
+                                className="py-3 px-3 text-right space-x-2"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleResolved(item)}
+                                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                                >
+                                  {isResolved ? 'Mở lại' : 'Đã xử lý xong'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteFeedback(item.id)}
+                                  className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                                >
+                                  Xóa
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {selectedFeedback && (
+                <div className="bg-white rounded-2xl border border-blue-200 p-5 sm:p-6 shadow-xs space-y-3 text-xs">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-blue-950">
+                        Chi tiết phản ánh — {selectedFeedback.hsCode || selectedFeedback.queryText || 'Chung'}
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        Gửi lúc: {formatDateTimeVi(selectedFeedback.createdAt)}
+                        {selectedFeedback.contactEmail
+                          ? ` • Liên hệ: ${selectedFeedback.contactEmail}`
+                          : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFeedback(null)}
+                      className="rounded-lg px-2.5 py-1 font-semibold text-slate-500 hover:bg-slate-100"
+                    >
+                      Đóng
+                    </button>
+                  </div>
+                  <p className="text-slate-800 leading-relaxed whitespace-pre-line bg-slate-50 rounded-xl p-3.5 border border-slate-200">
+                    {selectedFeedback.description}
+                  </p>
+                  {selectedFeedback.status === 'RESOLVED' && (
+                    <p className="text-[11px] text-emerald-700 font-semibold">
+                      Đã xử lý xong bởi {selectedFeedback.resolvedBy || currentUserEmail} lúc{' '}
+                      {formatDateTimeVi(selectedFeedback.resolvedAt)}
+                    </p>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {activeTab === 'member-home' && (
+            <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-2">
+              <h2 className="text-base font-bold text-slate-900">Quản trị trang chủ thành viên</h2>
+              <p className="text-xs text-slate-600">
+                Duyệt nội dung hiển thị và gửi thông báo cho tài khoản thành viên.
+              </p>
+            </section>
+          )}
+
+          {activeTab === 'activity-logs' && (
+            <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-2">
+              <h2 className="text-base font-bold text-slate-900">Lịch sử hoạt động</h2>
+              <p className="text-xs text-slate-600">
+                Theo dõi lịch sử tra cứu, chỉnh sửa dữ liệu và backlog kiểm tra.
+              </p>
+            </section>
+          )}
+
+          {activeTab === 'users' && (
+            <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Danh Sách Tài Khoản Gần Nhất
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Tổng số: {formatInt(metrics.accountsTotal)} tài khoản
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => showToast('Đã đồng bộ danh sách tài khoản.')}
+                  className="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-900 text-xs font-bold border border-blue-200"
+                >
+                  Đồng bộ
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                      <th className="py-2.5 px-3">Email</th>
+                      <th className="py-2.5 px-3">Quyền</th>
+                      <th className="py-2.5 px-3">Trạng thái</th>
+                      <th className="py-2.5 px-3">Hết hạn</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {metrics.recentUsers.map((u) => (
+                      <tr key={u.id}>
+                        <td className="py-2.5 px-3 font-medium text-slate-900">{u.email}</td>
+                        <td className="py-2.5 px-3 font-mono">{u.role}</td>
+                        <td className="py-2.5 px-3 font-mono">{u.status}</td>
+                        <td className="py-2.5 px-3 font-mono">{formatDateVi(u.expiresAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
           {(activeTab === 'dashboard' || activeTab === 'traffic') && (
             <>
-              {/* Tiêu đề Dashboard & Bộ điều khiển thời gian */}
               <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                   <div className="flex flex-wrap items-center gap-2 mb-1.5">
@@ -361,7 +760,6 @@ export default function AdminDashboardWorkspace({
                 </div>
               </section>
 
-              {/* Hàng 1: Tổng HS Code đã cập nhật & Tổng tài khoản đã tạo */}
               {activeTab === 'dashboard' && (
                 <>
                   <section
@@ -428,7 +826,6 @@ export default function AdminDashboardWorkspace({
                     </div>
                   </section>
 
-                  {/* Hàng 2: 4 nhóm tài khoản */}
                   <section
                     aria-label="Phân loại tài khoản"
                     className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs"
@@ -518,7 +915,6 @@ export default function AdminDashboardWorkspace({
                 </>
               )}
 
-              {/* Hàng 3: 3 thẻ trọng tâm về Lượt truy cập */}
               <section aria-label="Thống kê lượt truy cập website" className="space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
@@ -599,7 +995,6 @@ export default function AdminDashboardWorkspace({
                 </div>
               </section>
 
-              {/* Hàng 4: Biểu đồ Theo Ngày & Theo Tháng */}
               <section className="grid grid-cols-1 xl:grid-cols-12 gap-6">
                 <div className="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
                   <div className="flex items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-100">
@@ -686,40 +1081,43 @@ export default function AdminDashboardWorkspace({
                 </div>
               </section>
 
-              {/* Hàng 5: Bảng chi tiết tháng & Danh sách tài khoản gần nhất */}
               <section className="grid grid-cols-1 xl:grid-cols-12 gap-6">
                 <div className="xl:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
-                  <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Chi Tiết Lượt Truy Cập Mỗi Tháng
-                    </h3>
-                    <span className="text-[11px] font-mono tabular-nums text-slate-500">
-                      Năm 2026
+                  <div className="flex items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-100">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">
+                        Bảng Tổng Hợp Theo Tháng
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        So sánh lượt truy cập &amp; trung bình ngày
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                      6 tháng gần nhất
                     </span>
                   </div>
-                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                    <table className="w-full text-left border-collapse text-xs">
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-700 uppercase">
-                          <th className="py-2.5 px-3">Tháng</th>
+                        <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                          <th className="py-2.5 pr-3">Tháng</th>
                           <th className="py-2.5 px-3 text-right">Lượt truy cập</th>
-                          <th className="py-2.5 px-3 text-right">TB / ngày</th>
-                          <th className="py-2.5 px-3 text-right">Biến động</th>
+                          <th className="py-2.5 px-3 text-right">TB/ngày</th>
+                          <th className="py-2.5 pl-3 text-right">Tăng trưởng</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                      <tbody className="divide-y divide-slate-100 text-xs">
                         {MONTHLY_TRAFFIC_2026.map((row) => (
                           <tr key={row.month} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-3 font-semibold text-slate-900">
-                              {row.month}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-bold text-blue-950">
+                            <td className="py-2.5 pr-3 font-bold text-slate-900">{row.month}</td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-blue-900">
                               {formatInt(row.visits)}
                             </td>
-                            <td className="py-2.5 px-3 text-right text-slate-600">
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                               {formatInt(row.dailyAvg)}
                             </td>
-                            <td className="py-2.5 px-3 text-right font-bold text-emerald-700">
+                            <td className="py-2.5 pl-3 text-right font-mono tabular-nums font-bold text-emerald-700">
                               {row.delta}
                             </td>
                           </tr>
@@ -730,32 +1128,35 @@ export default function AdminDashboardWorkspace({
                 </div>
 
                 <div className="xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
-                  <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Danh Sách Tài Khoản Gần Nhất
-                    </h3>
+                  <div className="flex items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-100">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">
+                        Tài Khoản Mới &amp; Trạng Thái Gần Nhất
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Danh sách tài khoản được ghi nhận trên hệ thống
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        setActiveTab('users');
-                        showToast('Đang mở danh sách quản trị thành viên.');
-                      }}
-                      className="text-[11px] font-semibold text-blue-900 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-full hover:bg-blue-100"
+                      onClick={() => setActiveTab('users')}
+                      className="text-xs font-bold text-blue-800 hover:underline"
                     >
-                      Xem tất cả
+                      Quản lý tất cả →
                     </button>
                   </div>
-                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                    <table className="w-full text-left border-collapse text-xs">
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-700 uppercase">
-                          <th className="py-2.5 px-3">Email</th>
+                        <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                          <th className="py-2.5 pr-3">Tài khoản</th>
                           <th className="py-2.5 px-3">Vai trò</th>
                           <th className="py-2.5 px-3">Trạng thái</th>
-                          <th className="py-2.5 px-3 text-right">Ngày hết hạn</th>
+                          <th className="py-2.5 pl-3 text-right">Hiệu lực</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className="divide-y divide-slate-100 text-xs">
                         {metrics.recentUsers.length === 0 ? (
                           <tr>
                             <td colSpan={4} className="py-6 text-center text-slate-500">
@@ -765,24 +1166,14 @@ export default function AdminDashboardWorkspace({
                         ) : (
                           metrics.recentUsers.map((u) => (
                             <tr key={u.id} className="hover:bg-slate-50">
-                              <td className="py-2.5 px-3 font-medium text-slate-900">{u.email}</td>
-                              <td className="py-2.5 px-3 font-mono tabular-nums text-[11px] font-bold text-blue-900">
-                                {u.role}
-                              </td>
+                              <td className="py-2.5 pr-3 font-medium text-slate-900">{u.email}</td>
+                              <td className="py-2.5 px-3 font-mono text-slate-700">{u.role}</td>
                               <td className="py-2.5 px-3">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    u.status === 'ACTIVE'
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : u.status === 'PENDING'
-                                        ? 'bg-amber-100 text-amber-800'
-                                        : 'bg-rose-100 text-rose-800'
-                                  }`}
-                                >
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-800">
                                   {u.status}
                                 </span>
                               </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                              <td className="py-2.5 pl-3 text-right font-mono text-slate-600">
                                 {formatDateVi(u.expiresAt)}
                               </td>
                             </tr>
@@ -794,71 +1185,6 @@ export default function AdminDashboardWorkspace({
                 </div>
               </section>
             </>
-          )}
-
-          {activeTab === 'hs-template' && (
-            <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
-              <AdminHsTemplateManager />
-            </section>
-          )}
-
-          {activeTab === 'hs-report' && (
-            <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
-              <AdminHsReportTab />
-            </section>
-          )}
-
-          {activeTab === 'users' && (
-            <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    Quản Trị Thành Viên ({formatInt(metrics.accountsTotal)} tài khoản)
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Danh sách tài khoản mới nhất trong hệ thống
-                  </p>
-                </div>
-              </div>
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-700 uppercase">
-                      <th className="py-2.5 px-3">Email</th>
-                      <th className="py-2.5 px-3">Vai trò</th>
-                      <th className="py-2.5 px-3">Trạng thái</th>
-                      <th className="py-2.5 px-3 text-right">Ngày hết hạn</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {metrics.recentUsers.map((u) => (
-                      <tr key={u.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-medium text-slate-900">{u.email}</td>
-                        <td className="py-2.5 px-3 font-mono tabular-nums text-[11px] font-bold text-blue-900">
-                          {u.role}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              u.status === 'ACTIVE'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : u.status === 'PENDING'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {u.status}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
-                          {formatDateVi(u.expiresAt)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
           )}
         </main>
       </div>
